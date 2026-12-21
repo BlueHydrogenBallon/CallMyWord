@@ -42,10 +42,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Start presence after first frame
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _startPresence();
-    });
+    // Drive presence from auth state: the first frame usually runs before
+    // authStateChanges() emits, and signing in via AuthScreen keeps this
+    // screen mounted, so a one-shot start would miss the signed-in user.
+    ref.listenManual<String?>(currentUserIdProvider, (previous, next) {
+      if (next != null && next != previous) {
+        _startPresence();
+      }
+    }, fireImmediately: true);
   }
 
   void _ensureMusicStarted() {
@@ -98,12 +102,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             (user.isAnonymous ? 'Guest${user.uid.substring(0, 6)}' : 'User'),
         isAnonymous: user.isAnonymous,
       );
-
-      // Start presence tracking after profile is ensured
-      ref.read(presenceManagerProvider).startPresence();
     } catch (e) {
+      // Can fail if AuthScreen's sign-up created the profile concurrently;
+      // presence must still start.
       debugPrint('Error ensuring user profile: $e');
     }
+    ref.read(presenceManagerProvider).startPresence();
   }
 
   @override

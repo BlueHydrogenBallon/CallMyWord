@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -134,11 +135,20 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           if (displayName.isNotEmpty) {
             await user.updateDisplayName(displayName);
           }
-          await ref.read(userServiceProvider).createUserProfile(
-            userId: user.uid,
-            displayName: displayName.isNotEmpty ? displayName : 'User',
-            isAnonymous: false,
-          );
+          final userService = ref.read(userServiceProvider);
+          final name = displayName.isNotEmpty ? displayName : 'User';
+          try {
+            await userService.createUserProfile(
+              userId: user.uid,
+              displayName: name,
+              isAnonymous: false,
+            );
+          } on FirebaseException catch (e) {
+            // HomeScreen may have created the profile first (with a fallback
+            // name) as soon as auth state changed; set the chosen name.
+            if (e.code != 'permission-denied') rethrow;
+            await userService.updateDisplayName(user.uid, name);
+          }
         }
       }
 
