@@ -7,8 +7,7 @@ enum GameStatus {
   challengePending,
   wordCallPending,
   completed,
-  abandoned,
-  waitingForRejoin;
+  abandoned;
 
   static GameStatus fromString(String value) {
     switch (value) {
@@ -22,8 +21,6 @@ enum GameStatus {
         return GameStatus.completed;
       case 'abandoned':
         return GameStatus.abandoned;
-      case 'waiting_for_rejoin':
-        return GameStatus.waitingForRejoin;
       default:
         return GameStatus.inProgress;
     }
@@ -41,11 +38,20 @@ enum GameStatus {
         return 'completed';
       case GameStatus.abandoned:
         return 'abandoned';
-      case GameStatus.waitingForRejoin:
-        return 'waiting_for_rejoin';
     }
   }
 }
+
+/// Whole seconds until [deadline], rounded up, never below 0.
+int secondsUntil(DateTime deadline) {
+  final ms = deadline.difference(DateTime.now()).inMilliseconds;
+  return ms > 0 ? (ms / 1000).ceil() : 0;
+}
+
+Map<String, DateTime> _parseDeadlines(dynamic data) => {
+      for (final entry in (data as Map<String, dynamic>? ?? {}).entries)
+        entry.key: (entry.value as Timestamp).toDate(),
+    };
 
 /// Vote by another player on an active challenge
 class ChallengeVote {
@@ -72,6 +78,8 @@ class PendingChallenge {
   final String challengedPlayerName;
   final String wordFragment;
   final DateTime responseDeadline;
+  // Players who came back get their own deadline
+  final Map<String, DateTime> playerDeadlines;
   final DateTime createdAt;
   // Multi-player fields
   final List<String> otherPlayerIds;
@@ -84,6 +92,7 @@ class PendingChallenge {
     required this.challengedPlayerName,
     required this.wordFragment,
     required this.responseDeadline,
+    this.playerDeadlines = const {},
     required this.createdAt,
     this.otherPlayerIds = const [],
     this.otherPlayerVotes = const {},
@@ -105,11 +114,16 @@ class PendingChallenge {
       wordFragment: map['wordFragment'] ?? '',
       responseDeadline:
           (map['responseDeadline'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      playerDeadlines: _parseDeadlines(map['playerDeadlines']),
       createdAt: (map['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       otherPlayerIds: List<String>.from(map['otherPlayerIds'] ?? []),
       otherPlayerVotes: votes,
     );
   }
+
+  /// When a player's time to respond runs out
+  DateTime deadlineFor(String? playerId) =>
+      playerDeadlines[playerId] ?? responseDeadline;
 
   /// Time remaining to respond in seconds
   int get secondsRemaining {
@@ -157,6 +171,8 @@ class PendingWordCall {
   final String wordFragment;
   final String calledWord;
   final DateTime responseDeadline;
+  // Players who came back get their own deadline
+  final Map<String, DateTime> playerDeadlines;
   final DateTime createdAt;
   // Multi-player fields
   final List<String> allResponderIds;
@@ -170,6 +186,7 @@ class PendingWordCall {
     required this.wordFragment,
     required this.calledWord,
     required this.responseDeadline,
+    this.playerDeadlines = const {},
     required this.createdAt,
     this.allResponderIds = const [],
     this.responderVotes = const {},
@@ -192,11 +209,16 @@ class PendingWordCall {
       calledWord: map['calledWord'] ?? '',
       responseDeadline:
           (map['responseDeadline'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      playerDeadlines: _parseDeadlines(map['playerDeadlines']),
       createdAt: (map['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       allResponderIds: List<String>.from(map['allResponderIds'] ?? []),
       responderVotes: votes,
     );
   }
+
+  /// When a player's time to respond runs out
+  DateTime deadlineFor(String? playerId) =>
+      playerDeadlines[playerId] ?? responseDeadline;
 
   /// Time remaining to respond in seconds
   int get secondsRemaining {
@@ -357,6 +379,30 @@ class ChallengeHistoryEntry {
   }
 }
 
+/// The latest time a player's turn ran out
+class TurnTimeout {
+  final String playerId;
+  final String playerName;
+  final int pointsAwarded; // To each opponent
+  final DateTime timestamp;
+
+  const TurnTimeout({
+    required this.playerId,
+    required this.playerName,
+    required this.pointsAwarded,
+    required this.timestamp,
+  });
+
+  factory TurnTimeout.fromMap(Map<String, dynamic> map) {
+    return TurnTimeout(
+      playerId: map['playerId'] ?? '',
+      playerName: map['playerName'] ?? 'Unknown',
+      pointsAwarded: map['pointsAwarded'] ?? 0,
+      timestamp: (map['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0),
+    );
+  }
+}
+
 /// Game settings
 class GameSettings {
   final String dictionary;
@@ -408,8 +454,11 @@ class Game {
   final String? winnerId;
   final String? winnerName;
   final String? endReason;
-  final String? abandonedBy;
-  final DateTime? rejoinDeadline;
+  /// Players who left and can still come back, with their deadline
+  final Map<String, DateTime> awayPlayers;
+  /// Away players who ran out of time instead of leaving
+  final Set<String> timedOutPlayers;
+  final TurnTimeout? lastTurnTimeout;
   final GameSettings settings;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -434,8 +483,9 @@ class Game {
     this.winnerId,
     this.winnerName,
     this.endReason,
-    this.abandonedBy,
-    this.rejoinDeadline,
+    this.awayPlayers = const {},
+    this.timedOutPlayers = const {},
+    this.lastTurnTimeout,
     required this.settings,
     required this.createdAt,
     required this.updatedAt,
@@ -489,8 +539,22 @@ class Game {
       winnerId: data['winnerId'],
       winnerName: data['winnerName'],
       endReason: data['endReason'],
-      abandonedBy: data['abandonedBy'],
-      rejoinDeadline: (data['rejoinDeadline'] as Timestamp?)?.toDate(),
+      awayPlayers: {
+        for (final entry
+            in (data['awayPlayers'] as Map<String, dynamic>? ?? {}).entries)
+          entry.key: ((entry.value as Map<String, dynamic>)['rejoinDeadline']
+                  as Timestamp)
+              .toDate(),
+      },
+      timedOutPlayers: {
+        for (final entry
+            in (data['awayPlayers'] as Map<String, dynamic>? ?? {}).entries)
+          if ((entry.value as Map<String, dynamic>)['timedOut'] == true)
+            entry.key,
+      },
+      lastTurnTimeout: data['lastTurnTimeout'] != null
+          ? TurnTimeout.fromMap(data['lastTurnTimeout'])
+          : null,
       settings: GameSettings.fromMap(data['settings'] ?? {}),
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
@@ -520,8 +584,31 @@ class Game {
   bool get isGameOver =>
       status == GameStatus.completed || status == GameStatus.abandoned;
 
-  /// Check if game is in the "opponent left, waiting to rejoin" state
-  bool get isWaitingForRejoin => status == GameStatus.waitingForRejoin;
+  /// Check if a player has left and can still come back
+  bool isAway(String playerId) => awayPlayers.containsKey(playerId);
+
+  /// Check if a player is out of the game
+  bool isOut(String playerId) => players[playerId]?.isEliminated ?? false;
+
+  /// Whether the time to respond to a challenge or word call ran out at least
+  /// a second ago. It is on hold for players who are away.
+  bool isResponseOverdue(DateTime now) {
+    bool overdue(String id, DateTime deadline) =>
+        !isAway(id) && now.difference(deadline) >= const Duration(seconds: 1);
+
+    final challenge = pendingChallenge;
+    if (isChallengePending && challenge != null) {
+      final id = challenge.challengedPlayerId;
+      return overdue(id, challenge.deadlineFor(id));
+    }
+    final call = pendingWordCall;
+    if (isWordCallPending && call != null) {
+      final ids =
+          call.allResponderIds.isEmpty ? [call.responderId] : call.allResponderIds;
+      return ids.any((id) => !call.hasVoted(id) && overdue(id, call.deadlineFor(id)));
+    }
+    return false;
+  }
 
   /// Get a player by ID
   Player? getPlayer(String playerId) => players[playerId];

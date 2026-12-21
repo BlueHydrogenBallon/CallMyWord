@@ -1,6 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/game.dart';
@@ -137,50 +136,58 @@ class GameService {
     return snapshot.docs.map((doc) => Game.fromFirestore(doc)).toList();
   }
 
-  /// Abandon a game (forfeit — opponent gets 60 s to wait, then wins)
-  Future<void> abandonGame(String gameId) async {
+  /// Leave a game. The player can rejoin for 30 seconds, unless they
+  /// [decline] to give up their place at once.
+  Future<void> abandonGame(String gameId, {bool decline = false}) async {
     final callable = _functions.httpsCallable('abandonGame');
-    await callable.call<void>({'gameId': gameId});
+    await callable.call<void>({'gameId': gameId, 'decline': decline});
   }
 
-  /// Rejoin a game that is waiting for the abandoning player to return
+  /// Come back to a game within the 30 seconds
   Future<void> rejoinGame(String gameId) async {
     final callable = _functions.httpsCallable('rejoinGame');
     await callable.call<void>({'gameId': gameId});
   }
 
-  /// Claim a win when the opponent's rejoin deadline has expired
-  Future<void> claimAbandonWin(String gameId) async {
-    final callable = _functions.httpsCallable('claimAbandonWin');
+  /// Take out players whose time to come back has run out
+  Future<void> resolveAwayPlayers(String gameId) async {
+    final callable = _functions.httpsCallable('resolveAwayPlayers');
     await callable.call<void>({'gameId': gameId});
+  }
+
+  /// Settle a turn whose time has run out
+  Future<void> claimTurnTimeout(String gameId) async {
+    final callable = _functions.httpsCallable('claimTurnTimeout');
+    await callable.call<void>({'gameId': gameId});
+  }
+
+  /// Settle a challenge or word call whose time to respond has run out
+  Future<void> claimResponseTimeout(String gameId) async {
+    final callable = _functions.httpsCallable('claimResponseTimeout');
+    await callable.call<void>({'gameId': gameId});
+  }
+
+  /// Report a player whose heartbeat stopped. The server checks it.
+  Future<void> reportMissingPlayer(String gameId, String playerId) async {
+    final callable = _functions.httpsCallable('reportMissingPlayer');
+    await callable.call<void>({'gameId': gameId, 'playerId': playerId});
   }
 
   /// Watch for a game the current user left but can still rejoin.
   /// Uses playerIds + status query (covered by existing composite index)
-  /// to satisfy Firestore security rules, then filters abandonedBy in code.
+  /// to satisfy Firestore security rules, then filters in code.
   Stream<Game?> watchRejoinableGame(String userId) {
-    debugPrint('[REJOIN] watchRejoinableGame started for userId=$userId');
     return _gamesCollection
         .where('playerIds', arrayContains: userId)
-        .where('status', isEqualTo: 'waiting_for_rejoin')
-        .limit(5)
+        .where('status',
+            whereIn: ['in_progress', 'challenge_pending', 'word_call_pending'])
         .snapshots()
         .map((snap) {
-      debugPrint('[REJOIN] snapshot: ${snap.docs.length} docs');
-      if (snap.docs.isEmpty) return null;
       for (final doc in snap.docs) {
         final game = Game.fromFirestore(doc);
-        debugPrint('[REJOIN] doc ${doc.id}: abandonedBy=${game.abandonedBy}, '
-            'userId=$userId, deadline=${game.rejoinDeadline}, '
-            'now=${DateTime.now()}');
-        if (game.abandonedBy == userId &&
-            game.rejoinDeadline != null &&
-            game.rejoinDeadline!.isAfter(DateTime.now())) {
-          debugPrint('[REJOIN] MATCH FOUND: ${game.id}');
-          return game;
-        }
+        final deadline = game.awayPlayers[userId];
+        if (deadline != null && deadline.isAfter(DateTime.now())) return game;
       }
-      debugPrint('[REJOIN] no matching game after filtering');
       return null;
     });
   }

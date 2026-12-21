@@ -73,7 +73,27 @@ export interface Lobby {
 // GAME TYPES
 // ═══════════════════════════════════════════════════════════════
 
-export type GameStatus = "in_progress" | "challenge_pending" | "word_call_pending" | "completed" | "abandoned" | "waiting_for_rejoin";
+export type GameStatus = "in_progress" | "challenge_pending" | "word_call_pending" | "completed" | "abandoned";
+
+/** A player who left and can still come back. */
+export interface AwayPlayer {
+  rejoinDeadline: Timestamp;
+  // Turn time they had left, if they left on their own turn
+  turnMsLeft: number | null;
+  // Time they had left to respond to a pending challenge or word call
+  responseMsLeft: number | null;
+  // Marked as away for running out of time twice, not for leaving. Their app
+  // may still be open, so it asks before rejoining.
+  timedOut?: boolean;
+}
+
+/** The latest time a player's turn ran out, for the players' screens. */
+export interface TurnTimeout {
+  playerId: string;
+  playerName: string;
+  pointsAwarded: number; // To each opponent
+  timestamp: Timestamp;
+}
 
 export interface Player {
   displayName: string;
@@ -91,6 +111,8 @@ export interface PendingChallenge {
   wordFragment: string;
   responseDeadline: Timestamp;
   createdAt: Timestamp;
+  // Players who came back get their own deadline
+  playerDeadlines?: Record<string, Timestamp>;
   // Multi-player: other players can join the challenge or pass
   // Key = playerId, value = their vote
   otherPlayerVotes?: Record<string, ChallengeVote>;
@@ -114,6 +136,8 @@ export interface PendingWordCall {
   calledWord: string;
   responseDeadline: Timestamp;
   createdAt: Timestamp;
+  // Players who came back get their own deadline
+  playerDeadlines?: Record<string, Timestamp>;
   // Multi-player: all non-caller players vote independently
   // Key = playerId, value = their response
   responderVotes?: Record<string, WordCallVote>;
@@ -243,8 +267,13 @@ export interface Game {
   winnerId: string | null;
   winnerName: string | null;
   endReason: string | null;
-  abandonedBy?: string;
-  rejoinDeadline?: Timestamp;
+  // Players who left and can still come back, by player ID
+  awayPlayers?: Record<string, AwayPlayer>;
+  // Earliest rejoin deadline, so the scheduler can query for it
+  nextAwayDeadline?: Timestamp | null;
+  // How often the clock ran out on the current turn
+  turnTimeouts?: number;
+  lastTurnTimeout?: TurnTimeout;
   settings: GameSettings;
   createdAt: Timestamp;
   updatedAt: Timestamp;

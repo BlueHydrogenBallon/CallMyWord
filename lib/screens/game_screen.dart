@@ -14,6 +14,7 @@ import '../providers/auth_provider.dart';
 import '../providers/audio_provider.dart';
 import '../providers/game_state_provider.dart';
 import '../services/dictionary_service.dart';
+import '../services/game_presence_service.dart';
 import '../services/game_service.dart';
 import '../widgets/game_keyboard.dart';
 import '../widgets/player_score_card.dart';
@@ -54,9 +55,19 @@ class _GameScreenState extends ConsumerState<GameScreen>
   String? _potDefinition;
   int _potCountdown = 10;
   Timer? _potCountdownTimer;
-  Timer? _abandonTimer;
-  Timer? _rejoinCountdownTimer;
-  int _rejoinSecondsLeft = 60;
+
+  // Leaving and rejoining
+  late final StateController<bool> _isInActiveGame =
+      ref.read(isInActiveGameProvider.notifier);
+  GameHeartbeat? _heartbeat;
+  Timer? _awayTicker;
+  DateTime? _lastClockCheck;
+  bool _isRejoining = false;
+  bool _hasLeft = false;
+
+  // Turn timeout
+  DateTime? _lastTimeoutShown;
+  bool _hasSeenGame = false;
   late final ConfettiController _potConfettiController;
 
   // Letter → pot animations
@@ -68,9 +79,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
   int? _frozenPot;   // pot value frozen while tile is in flight
   int? _flyingPts;   // points on the tile in flight
 
-  // Track history lengths to detect new entries
-  int _lastChallengeHistoryLength = 0;
-  int _lastWordCallHistoryLength = 0;
+  // Track history lengths to detect new entries. Null until the game has
+  // loaded, so rejoining doesn't show the result of a round that is over.
+  int? _lastChallengeHistoryLength;
+  int? _lastWordCallHistoryLength;
 
   // Inline challenge response state
   final TextEditingController _challengeWordController = TextEditingController();
@@ -82,7 +94,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
   final FocusNode _continuationFocusNode = FocusNode();
   String? _wordCallError;
   bool _showContinueInput = false;
-  bool _wordCallExpired = false;
+  DateTime? _expiredWordCallDeadline;
+  bool get _wordCallExpired => _expiredWordCallDeadline != null;
 
   // Inline call word (initiating) state
   final TextEditingController _callWordController = TextEditingController();
@@ -95,6 +108,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
   @override
   void initState() {
     super.initState();
+    _isInActiveGame; // Read now: dispose() can't use ref
     WidgetsBinding.instance.addObserver(this);
     _potConfettiController = ConfettiController(duration: const Duration(seconds: 2));
     _flyController = AnimationController(
@@ -126,19 +140,35 @@ class _GameScreenState extends ConsumerState<GameScreen>
       _callWordFocusNode.addListener(() { if (_callWordFocusNode.hasFocus) hideKeyboard(); });
     }
     _watchGame();
+    final userId = ref.read(currentUserIdProvider);
+    if (userId != null) {
+      _heartbeat = ref
+          .read(gamePresenceServiceProvider)
+          .join(widget.gameId, userId)
+        ..start();
+    }
+    _awayTicker = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _checkClocks(),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(isInActiveGameProvider.notifier).state = true;
+      if (mounted) _isInActiveGame.state = true;
     });
   }
 
   @override
   void dispose() {
-    ref.read(isInActiveGameProvider.notifier).state = false;
+    // Not with `ref`, which throws once the screen is gone, and not while the
+    // widget tree is being torn down
+    final isInActiveGame = _isInActiveGame;
+    Future(() {
+      if (isInActiveGame.mounted) isInActiveGame.state = false;
+    });
     WidgetsBinding.instance.removeObserver(this);
     _gameSubscription?.cancel();
     _potCountdownTimer?.cancel();
-    _abandonTimer?.cancel();
-    _rejoinCountdownTimer?.cancel();
+    _awayTicker?.cancel();
+    _heartbeat?.dispose(gameOver: _currentGame?.isGameOver ?? false);
     _potConfettiController.dispose();
     _flyController.dispose();
     _bubbleController.dispose();
@@ -157,29 +187,132 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      ref.read(backgroundMusicProvider).resumeIfNeeded();
-      _abandonTimer?.cancel();
-      _abandonTimer = null;
-      // If we abandoned and came back within the window, auto-rejoin
-      final userId = ref.read(currentUserIdProvider);
-      final game = _currentGame;
-      if (game != null &&
-          game.isWaitingForRejoin &&
-          game.abandonedBy == userId) {
-        ref.read(gameServiceProvider).rejoinGame(widget.gameId).catchError((_) {});
-      }
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      // If the player backgrounds/closes the app mid-game, abandon after 60s
-      // so the opponent isn't left waiting indefinitely.
-      _abandonTimer ??= Timer(const Duration(seconds: 60), () {
-        final game = _currentGame;
-        if (game != null && !game.isGameOver) {
-          ref.read(gameServiceProvider).abandonGame(widget.gameId).catchError((_) {});
-        }
-      });
+    switch (state) {
+      case AppLifecycleState.resumed:
+        ref.read(backgroundMusicProvider).resumeIfNeeded();
+        _heartbeat?.start();
+        _rejoinIfAway(confirmed: true);
+        break;
+      case AppLifecycleState.inactive:
+        // Still visible, just not focused
+        _heartbeat?.start();
+        break;
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        // The others notice the silence, and the server marks us as away
+        _heartbeat?.pause();
+        break;
     }
+  }
+
+  /// Someone looking at the game is back in it: rejoin without asking. After
+  /// two timeouts the app may just be lying open, so the player must confirm.
+  Future<void> _rejoinIfAway({bool confirmed = false}) async {
+    final userId = ref.read(currentUserIdProvider);
+    final game = _currentGame;
+    if (_hasLeft || _isRejoining || userId == null || game == null) return;
+    if (game.isGameOver || game.isOut(userId) || !game.isAway(userId)) return;
+    if (!confirmed && game.timedOutPlayers.contains(userId)) return;
+
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null &&
+        lifecycle != AppLifecycleState.resumed &&
+        lifecycle != AppLifecycleState.inactive) {
+      return;
+    }
+
+    _isRejoining = true;
+    try {
+      await ref.read(gameServiceProvider).rejoinGame(widget.gameId);
+    } catch (e) {
+      // Retried every few seconds by _checkClocks until we are back or out
+      debugPrint('Rejoin failed: $e');
+    } finally {
+      _isRejoining = false;
+    }
+  }
+
+  /// Every second: report players who went silent, and settle turns, responses
+  /// and countdowns that have ended. The server checks both, so every player can do this.
+  void _checkClocks() {
+    final userId = ref.read(currentUserIdProvider);
+    final game = _currentGame;
+    if (_hasLeft || userId == null || game == null || game.isGameOver) return;
+
+    final now = DateTime.now();
+    if (_lastClockCheck != null &&
+        now.difference(_lastClockCheck!) < const Duration(seconds: 2)) {
+      return;
+    }
+
+    final gameService = ref.read(gameServiceProvider);
+    final hasExpired =
+        game.awayPlayers.values.any((deadline) => !deadline.isAfter(now));
+    final missing = game.isAway(userId)
+        ? const <String>[]
+        : (_heartbeat?.missingPlayers ?? const <String>[])
+            .where((id) => !game.isAway(id) && !game.isOut(id))
+            .toList();
+
+    // The server allows a second for a letter played in the last moment
+    final turnDeadline = game.turnDeadline;
+    final isTurnOver = game.isInProgress &&
+        turnDeadline != null &&
+        now.difference(turnDeadline) >= const Duration(seconds: 1);
+    final isResponseOverdue = game.isResponseOverdue(now);
+
+    if (!hasExpired &&
+        !isTurnOver &&
+        !isResponseOverdue &&
+        missing.isEmpty &&
+        !game.isAway(userId)) {
+      return;
+    }
+    _lastClockCheck = now;
+
+    if (hasExpired) {
+      gameService.resolveAwayPlayers(widget.gameId).catchError((_) {});
+    }
+    if (isTurnOver) {
+      gameService.claimTurnTimeout(widget.gameId).catchError((_) {});
+    }
+    if (isResponseOverdue) {
+      gameService.claimResponseTimeout(widget.gameId).catchError((_) {});
+    }
+    for (final id in missing) {
+      gameService.reportMissingPlayer(widget.gameId, id).catchError((_) {});
+    }
+    _rejoinIfAway();
+  }
+
+  /// Tell the players when someone's turn ran out.
+  void _showTurnTimeout(Game game, String? userId) {
+    final timeout = game.lastTurnTimeout;
+    // Not for one that happened before this screen was opened
+    final isNew = _hasSeenGame && timeout?.timestamp != _lastTimeoutShown;
+    _hasSeenGame = true;
+    _lastTimeoutShown = timeout?.timestamp;
+    if (!isNew || timeout == null) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(timeout.playerId == userId
+          ? S.turnTimedOutYou(timeout.pointsAwarded)
+          : S.turnTimedOut(timeout.playerName, timeout.pointsAwarded)),
+    ));
+  }
+
+  /// This player did not come back in time, but the others are still playing.
+  void _exitAsOut() {
+    if (_hasLeft) return;
+    _hasLeft = true;
+    _gameSubscription?.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(S.rejoinTooLate)));
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    });
   }
 
   void _watchGame() {
@@ -200,23 +333,18 @@ class _GameScreenState extends ConsumerState<GameScreen>
         });
 
         if (game.isGameOver) {
-          _rejoinCountdownTimer?.cancel();
-          _rejoinCountdownTimer = null;
           _navigateToGameOver(game);
           return;
         }
 
-        // Start or stop the rejoin countdown for Player B
         final userId = ref.read(currentUserIdProvider);
-        if (game.isWaitingForRejoin &&
-            userId != null &&
-            game.abandonedBy != userId &&
-            game.rejoinDeadline != null) {
-          _startRejoinCountdown(game.rejoinDeadline!);
-        } else if (!game.isWaitingForRejoin) {
-          _rejoinCountdownTimer?.cancel();
-          _rejoinCountdownTimer = null;
+        _showTurnTimeout(game, userId);
+        if (userId != null && game.isOut(userId)) {
+          _exitAsOut();
+          return;
         }
+        _rejoinIfAway();
+
         final isMyTurn = userId != null && game.isPlayerTurn(userId);
 
         // Play "your turn" sound when it becomes the player's turn
@@ -251,6 +379,12 @@ class _GameScreenState extends ConsumerState<GameScreen>
           }
         }
 
+        // Time ran out, but we were away and got the time we had left back
+        final wordCallDeadline = game.pendingWordCall?.deadlineFor(userId);
+        if (_wordCallExpired && _expiredWordCallDeadline != wordCallDeadline) {
+          setState(() => _expiredWordCallDeadline = null);
+        }
+
         // Handle word call response (multi-player aware)
         final isWcResponder = userId != null && game.isWordCallResponder(userId);
         final needsWordCallAttention = userId != null &&
@@ -271,7 +405,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
             _continuationWordController.text = game.pendingWordCall?.wordFragment ?? '';
             _wordCallError = null;
             _showContinueInput = false;
-            _wordCallExpired = false;
+            _expiredWordCallDeadline = null;
           }
         } else {
           // Stop clock sound when word call ends
@@ -281,12 +415,13 @@ class _GameScreenState extends ConsumerState<GameScreen>
             _continuationWordController.clear();
             _wordCallError = null;
             _showContinueInput = false;
-            _wordCallExpired = false;
+            _expiredWordCallDeadline = null;
           }
         }
 
         // Detect new challenge history entries and show overlay
-        if (game.challengeHistory.length > _lastChallengeHistoryLength && userId != null) {
+        final seenChallenges = _lastChallengeHistoryLength ?? game.challengeHistory.length;
+        if (game.challengeHistory.length > seenChallenges && userId != null) {
           final latestEntry = game.challengeHistory.last;
           final didWin = latestEntry.winnerId == userId;
           final word = latestEntry.claimedWord ?? latestEntry.wordFragment;
@@ -302,7 +437,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
         _lastChallengeHistoryLength = game.challengeHistory.length;
 
         // Detect new word call history entries and show overlay
-        if (game.wordCallHistory.length > _lastWordCallHistoryLength && userId != null) {
+        final seenWordCalls = _lastWordCallHistoryLength ?? game.wordCallHistory.length;
+        if (game.wordCallHistory.length > seenWordCalls && userId != null) {
           final latestEntry = game.wordCallHistory.last;
           final didWin = latestEntry.winnerId == userId;
           final hasContinuation = latestEntry.responseType == 'continue' &&
@@ -374,46 +510,6 @@ class _GameScreenState extends ConsumerState<GameScreen>
     });
   }
 
-  void _startRejoinCountdown(DateTime deadline) {
-    // Don't restart if already ticking toward the same deadline
-    if (_rejoinCountdownTimer?.isActive == true) return;
-    _rejoinCountdownTimer?.cancel();
-    setState(() {
-      _rejoinSecondsLeft = deadline.difference(DateTime.now()).inSeconds.clamp(0, 60);
-    });
-    _rejoinCountdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-      final remaining = deadline.difference(DateTime.now()).inSeconds.clamp(0, 60);
-      setState(() => _rejoinSecondsLeft = remaining);
-      if (remaining <= 0) {
-        timer.cancel();
-        _claimAbandonWin();
-      }
-    });
-  }
-
-  /// Called when the rejoin countdown expires — claim the win from the backend.
-  /// Retries once after a short delay to handle client/server clock skew.
-  Future<void> _claimAbandonWin() async {
-    debugPrint('[REJOIN] _claimAbandonWin called for game ${widget.gameId}');
-    for (var attempt = 0; attempt < 3; attempt++) {
-      try {
-        if (!mounted) return;
-        await ref.read(gameServiceProvider).claimAbandonWin(widget.gameId);
-        debugPrint('[REJOIN] claimAbandonWin succeeded on attempt $attempt');
-        return;
-      } catch (e) {
-        debugPrint('[REJOIN] claimAbandonWin attempt $attempt failed: $e');
-        if (attempt < 2) {
-          await Future.delayed(const Duration(seconds: 2));
-        }
-      }
-    }
-  }
-
   Future<void> _submitLetter(String letter) async {
     if (_isSubmitting) return;
 
@@ -444,7 +540,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => ChallengeDialog(
-        opponentName: game.currentPlayer?.displayName ?? 'Opponent',
+        // The one who has to prove the word: whoever added the last letter
+        opponentName: game.lastAction?.playerName ?? 'Opponent',
         currentWord: game.currentWord,
       ),
     );
@@ -478,10 +575,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
     final claimedWord = _challengeWordController.text.trim().toUpperCase();
     final fragment = game.currentWord;
 
-    // Validate: must contain the fragment
-    if (!claimedWord.contains(fragment)) {
+    // Validate: must start with the fragment
+    if (!claimedWord.startsWith(fragment)) {
       setState(() {
-        _challengeError = S.wordMustContain(fragment);
+        _challengeError = S.wordMustStartWith(fragment);
       });
       return;
     }
@@ -619,7 +716,16 @@ class _GameScreenState extends ConsumerState<GameScreen>
     // Validate: must start with the original fragment
     if (!word.startsWith(fragment)) {
       setState(() {
-        _wordCallError = 'Word must start with "$fragment"';
+        _wordCallError = S.wordMustStartWith(fragment);
+      });
+      return;
+    }
+
+    // Validate: must be longer than the called word
+    final calledWord = game.pendingWordCall!.calledWord;
+    if (word.length <= calledWord.length) {
+      setState(() {
+        _wordCallError = S.wordMustBeLongerThan(calledWord);
       });
       return;
     }
@@ -677,7 +783,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
     setState(() {
       _showContinueInput = false;
       _wordCallError = null;
-      _wordCallExpired = true;
+      _expiredWordCallDeadline = _currentGame?.pendingWordCall
+          ?.deadlineFor(ref.read(currentUserIdProvider));
     });
     // If the server rejects due to deadline race, ignore the error —
     // the server's scheduled timeout handler will resolve it.
@@ -828,13 +935,6 @@ class _GameScreenState extends ConsumerState<GameScreen>
       );
     }
 
-    // Opponent left — show the waiting screen to Player B
-    if (game.isWaitingForRejoin &&
-        userId != null &&
-        game.abandonedBy != userId) {
-      return _buildWaitingForRejoinScreen(game);
-    }
-
     final myPlayer = userId != null ? game.getPlayer(userId) : null;
     final otherPlayers = userId != null ? game.getOtherPlayers(userId) : <MapEntry<String, Player>>[];
     final isMyTurn = userId != null && game.isPlayerTurn(userId);
@@ -847,7 +947,26 @@ class _GameScreenState extends ConsumerState<GameScreen>
     return Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        title: Text(S.turnNumber(game.wordTurnNumber)),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                S.turnNumber(game.wordTurnNumber),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            // The turn clock, for everyone. Stopped while the player is away.
+            if (game.isInProgress && game.turnDeadline != null) ...[
+              const SizedBox(width: 10),
+              _ChallengeTimer(
+                key: ValueKey(game.turnDeadline),
+                deadline: game.turnDeadline!,
+                maxSeconds: game.settings.turnTimeoutSeconds,
+              ),
+            ],
+          ],
+        ),
         toolbarHeight: 44,
         automaticallyImplyLeading: false,
         actions: [
@@ -914,6 +1033,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                                 game.playerIds[game.currentPlayerIndex] == entry.key,
                             targetScore: game.settings.targetScore,
                             accentColor: Colors.lightBlue,
+                            rejoinDeadline: game.awayPlayers[entry.key],
                           ),
                         ),
                     ],
@@ -1121,7 +1241,51 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
           // Pot result overlay
           if (_showPotOverlay) _buildPotResultOverlay(),
+
+          // Ran out of time twice: ask before rejoining
+          if (userId != null && game.timedOutPlayers.contains(userId))
+            _buildStillThereOverlay(game.awayPlayers[userId]!),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStillThereOverlay(DateTime deadline) {
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withAlpha(200),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  S.stillThereTitle,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  S.stillThereBody,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 16),
+                ),
+                const SizedBox(height: 20),
+                _ChallengeTimer(key: ValueKey(deadline), deadline: deadline),
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: () => _rejoinIfAway(confirmed: true),
+                  child: Text(S.imBack),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1752,7 +1916,14 @@ class _GameScreenState extends ConsumerState<GameScreen>
                   ),
                 ],
               ),
-              _ChallengeTimer(deadline: challenge.responseDeadline),
+              // On hold while the challenged player is away
+              if (!game.isAway(challenge.challengedPlayerId))
+                _ChallengeTimer(
+                  key: ValueKey(
+                      challenge.deadlineFor(challenge.challengedPlayerId)),
+                  deadline:
+                      challenge.deadlineFor(challenge.challengedPlayerId),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -1766,7 +1937,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
           if (isChallenged) ...[
             const SizedBox(height: 12),
             Text(
-              S.enterWordContaining(game.currentWord),
+              S.enterWordStartingWith(game.currentWord),
               style: TextStyle(
                 fontSize: 12,
                 color: colorScheme.onSurfaceVariant,
@@ -1904,7 +2075,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 ],
               ),
               _ChallengeTimer(
-                deadline: wordCall.responseDeadline,
+                key: ValueKey(wordCall.deadlineFor(userId)),
+                deadline: wordCall.deadlineFor(userId),
                 onExpired: isResponder && !game.hasVotedOnWordCall(userId)
                     ? () => _handleWordCallTimeExpired()
                     : null,
@@ -2103,7 +2275,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          S.enterLongerWordStartingWith(wordCall.wordFragment),
+          S.enterLongerWordStartingWith(
+              wordCall.wordFragment, wordCall.calledWord),
           style: TextStyle(
             fontSize: 12,
             color: colorScheme.onSurfaceVariant,
@@ -2272,103 +2445,12 @@ class _GameScreenState extends ConsumerState<GameScreen>
     );
 
     if (confirmed == true && mounted) {
+      _hasLeft = true;
+      _heartbeat?.pause();
       Navigator.of(context).popUntil((route) => route.isFirst);
       // Fire-and-forget abandon — gameService is a captured local, no ref needed
       gameService.abandonGame(gameId).catchError((_) {});
     }
-  }
-
-  Widget _buildWaitingForRejoinScreen(Game game) {
-    final opponentName = game.playerIds
-        .where((id) => id != game.abandonedBy)
-        .map((id) => game.players[id]?.displayName ?? '')
-        .firstOrNull ?? '';
-    final abandonerName = game.abandonedBy != null
-        ? (game.players[game.abandonedBy!]?.displayName ?? S.leave)
-        : S.leave;
-
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(Icons.person_off_outlined, size: 64, color: Colors.orange),
-                const SizedBox(height: 24),
-                Text(
-                  S.opponentLeftTitle,
-                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  S.opponentLeftBody(_rejoinSecondsLeft),
-                  style: TextStyle(fontSize: 16, color: Colors.grey[600]),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 32),
-                // Countdown ring
-                Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    SizedBox(
-                      width: 100,
-                      height: 100,
-                      child: CircularProgressIndicator(
-                        value: _rejoinSecondsLeft / 60,
-                        strokeWidth: 8,
-                        backgroundColor: Colors.grey[200],
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          _rejoinSecondsLeft > 15 ? Colors.orange : Colors.red,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '$_rejoinSecondsLeft',
-                      style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 48),
-                // Wait — just shows their current score context
-                Text(
-                  opponentName.isNotEmpty
-                      ? '${S.waitAndWin} — $opponentName'
-                      : S.waitAndWin,
-                  style: TextStyle(color: Colors.grey[500], fontSize: 13),
-                ),
-                const SizedBox(height: 24),
-                // Quit button
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    try {
-                      await ref.read(gameServiceProvider).abandonGame(widget.gameId);
-                    } catch (_) {}
-                    if (mounted) Navigator.of(context).pop();
-                  },
-                  icon: const Icon(Icons.exit_to_app, color: Colors.red),
-                  label: Text(
-                    S.quitAndLose,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Colors.red),
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  abandonerName,
-                  style: TextStyle(fontSize: 11, color: Colors.grey[400]),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -2377,7 +2459,15 @@ class _ChallengeTimer extends StatefulWidget {
   final DateTime deadline;
   final VoidCallback? onExpired;
 
-  const _ChallengeTimer({required this.deadline, this.onExpired});
+  /// Shows no more than this, while a turn has not started counting yet.
+  final int? maxSeconds;
+
+  const _ChallengeTimer({
+    super.key,
+    required this.deadline,
+    this.onExpired,
+    this.maxSeconds,
+  });
 
   @override
   State<_ChallengeTimer> createState() => _ChallengeTimerState();
@@ -2406,7 +2496,7 @@ class _ChallengeTimerState extends State<_ChallengeTimer> {
   void _updateRemaining() {
     final remaining = widget.deadline.difference(DateTime.now()).inSeconds;
     setState(() {
-      _secondsRemaining = remaining > 0 ? remaining : 0;
+      _secondsRemaining = remaining.clamp(0, widget.maxSeconds ?? remaining.abs());
     });
     // Fire the callback 2 seconds early to give the HTTP request time
     // to reach the server before the deadline passes.

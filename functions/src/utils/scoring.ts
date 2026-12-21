@@ -42,6 +42,14 @@ export function calculateWordPot(word: string, dictionary = "english"): number {
   return total;
 }
 
+/**
+ * Bluff bonus: 30% of the word pot, rounded down, with a minimum of 2.
+ * Also what each opponent gets when a player's turn runs out.
+ */
+export function calculateBluffBonus(wordPot: number): number {
+  return Math.max(2, Math.floor(wordPot * 0.3));
+}
+
 export interface ScoringResult {
   winnerId: string;
   winnerName: string;
@@ -89,7 +97,7 @@ export function calculateChallengerWinScore(
   dictionary = "english"
 ): ScoringResult {
   const wordPot = calculateWordPot(wordFragment, dictionary);
-  const bluffBonus = Math.max(2, Math.floor(wordPot * 0.3));
+  const bluffBonus = calculateBluffBonus(wordPot);
 
   return {
     winnerId: challengerId,
@@ -103,21 +111,30 @@ export function calculateChallengerWinScore(
 }
 
 /**
- * Check if any player has reached the target score
+ * Check if any player has reached the target score. If several did, the highest
+ * score wins. A tie goes to whoever is next in turn order after `loserId`, the
+ * player who lost the round or ran out of time.
  */
 export function checkForWinner(
   players: Record<string, { score: number; displayName: string }>,
-  targetScore: number
+  targetScore: number,
+  playerIds: string[],
+  loserId: string
 ): { hasWinner: boolean; winnerId: string | null; winnerName: string | null } {
-  for (const [playerId, player] of Object.entries(players)) {
-    if (player.score >= targetScore) {
-      return {
-        hasWinner: true,
-        winnerId: playerId,
-        winnerName: player.displayName,
-      };
+  const start = playerIds.indexOf(loserId) + 1;
+  const inTurnOrder = [...playerIds.slice(start), ...playerIds.slice(0, start)];
+
+  let winnerId: string | null = null;
+  for (const id of inTurnOrder) {
+    if (!players[id] || players[id].score < targetScore) continue;
+    if (winnerId === null || players[id].score > players[winnerId].score) {
+      winnerId = id;
     }
   }
 
-  return { hasWinner: false, winnerId: null, winnerName: null };
+  return {
+    hasWinner: winnerId !== null,
+    winnerId,
+    winnerName: winnerId && players[winnerId].displayName,
+  };
 }

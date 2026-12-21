@@ -6,6 +6,20 @@
         ".write": "$uid === auth.uid"
       }
     },
+    "gamePresence": {
+      "$gameId": {
+        ".read": "auth != null && data.child(auth.uid).exists()",
+        "$uid": {
+          ".write": "$uid === auth.uid",
+          "lastSeen": {
+            ".validate": "newData.val() === now"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
     ".read": false,
     ".write": false
   }

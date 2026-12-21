@@ -3,7 +3,9 @@
  *
  * This file exports all Cloud Functions for the game:
  * - Matchmaking: joinOrCreateLobby, leaveLobby, cleanupStaleLobbies
- * - Game Actions: submitMove, initiateChallenge, respondToChallenge, callWord, respondToWordCall, checkChallengeTimeouts
+ * - Game Actions: submitMove, initiateChallenge, respondToChallenge, callWord, respondToWordCall, claimResponseTimeout, checkChallengeTimeouts
+ * - Leaving and rejoining: abandonGame, rejoinGame, reportMissingPlayer, resolveAwayPlayers, checkAwayPlayers
+ * - Turn timeout: claimTurnTimeout, checkTurnTimeouts
  * - Friends: generateInviteCode, addFriendByCode, acceptFriendRequest, declineFriendRequest, removeFriend, blockFriend
  * - Friend Challenges: challengeFriend, acceptFriendChallenge, declineFriendChallenge, cancelFriendChallenge, cleanupExpiredChallenges
  * - Presence: onUserPresenceChange (RTDB trigger)
@@ -29,10 +31,15 @@ export {
   voteOnChallenge,
   callWord,
   respondToWordCall,
+  claimResponseTimeout,
   checkChallengeTimeouts,
   abandonGame,
   rejoinGame,
-  claimAbandonWin,
+  reportMissingPlayer,
+  resolveAwayPlayers,
+  checkAwayPlayers,
+  claimTurnTimeout,
+  checkTurnTimeouts,
   cleanupStaleGames,
 } from "./game-actions";
 

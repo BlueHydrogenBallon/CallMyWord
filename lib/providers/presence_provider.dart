@@ -26,17 +26,24 @@ class PresenceManager {
   final Ref _ref;
   StreamSubscription<DatabaseEvent>? _presenceSubscription;
   bool _isActive = false;
+  String? _activeUserId;
 
   PresenceManager(this._ref);
 
-  /// Start presence tracking.
+  /// Start presence tracking for the current user.
+  /// Restarts if a different user has signed in since the last start.
   Future<void> startPresence() async {
-    if (_isActive) return;
-
     final userId = _ref.read(currentUserIdProvider);
     if (userId == null) return;
 
+    if (_isActive && _activeUserId == userId) return;
+    if (_isActive) {
+      await _presenceSubscription?.cancel();
+      _presenceSubscription = null;
+    }
+
     _isActive = true;
+    _activeUserId = userId;
     debugPrint('Starting RTDB presence for user: $userId');
 
     try {
@@ -46,6 +53,7 @@ class PresenceManager {
     } catch (e) {
       debugPrint('Error starting presence: $e');
       _isActive = false;
+      _activeUserId = null;
     }
   }
 
@@ -57,7 +65,8 @@ class PresenceManager {
     await _presenceSubscription?.cancel();
     _presenceSubscription = null;
 
-    final userId = _ref.read(currentUserIdProvider);
+    final userId = _activeUserId;
+    _activeUserId = null;
     if (userId == null) return;
 
     debugPrint('Stopping presence for user: $userId');
@@ -77,5 +86,6 @@ class PresenceManager {
     _presenceSubscription?.cancel();
     _presenceSubscription = null;
     _isActive = false;
+    _activeUserId = null;
   }
 }
