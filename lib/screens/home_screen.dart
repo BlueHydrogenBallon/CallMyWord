@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,6 +36,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   String? _lastShownChallengeId;
   bool _musicStarted = false;
   bool _rejoinSheetShown = false;
+  String? _closedRejoinGameId; // Declined: don't offer it again
 
   @override
   void initState() {
@@ -126,23 +128,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       },
     );
 
-    // Listen for a rejoinable game and auto-show the bottom sheet
-    ref.listen<AsyncValue<Game?>>(
-      rejoinableGameProvider,
-      (previous, next) {
-        next.whenData((game) {
-          if (game != null && !_rejoinSheetShown) {
-            _rejoinSheetShown = true;
-            // Defer to after the current frame — can't show a sheet during build
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _showRejoinSheet(game);
-            });
-          } else if (game == null) {
-            _rejoinSheetShown = false;
-          }
-        });
-      },
-    );
+    // Offer to rejoin a game the player left. While the game is still on
+    // screen, GameScreen rejoins by itself.
+    ref.listen(rejoinableGameProvider, (_, __) => _offerRejoin());
+    ref.listen(isInActiveGameProvider, (_, __) => _offerRejoin());
 
     return Scaffold(
       body: GestureDetector(
@@ -492,12 +481,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  void _showRejoinSheet(Game game) {
-    final userId = ref.read(currentUserProvider)?.uid ?? '';
-    final opponentName =
-        game.getOpponent(userId)?.displayName ?? 'Opponent';
+  /// Show the rejoin sheet if there is a game to go back to.
+  void _offerRejoin() {
+    // Not during a build: a sheet can't be opened there
+    Future(() {
+      if (!mounted || _rejoinSheetShown) return;
+      if (ref.read(isInActiveGameProvider)) return;
+      final game = ref.read(rejoinableGameProvider).valueOrNull;
+      final deadline = game?.awayPlayers[ref.read(currentUserIdProvider)];
+      if (game == null || deadline == null || secondsUntil(deadline) == 0) {
+        return;
+      }
+      if (game.id == _closedRejoinGameId) return;
+      _showRejoinSheet(game);
+    });
+  }
 
-    showModalBottomSheet<void>(
+  Future<void> _showRejoinSheet(Game game) async {
+    final userId = ref.read(currentUserIdProvider);
+    if (userId == null) return;
+    final opponents = [
+      for (final entry in game.getOtherPlayers(userId))
+        if (!entry.value.isEliminated) entry.value.displayName,
+    ];
+
+    _rejoinSheetShown = true;
+    final choice = await showModalBottomSheet<_RejoinChoice>(
       context: context,
       isDismissible: false,
       enableDrag: false,
@@ -505,35 +514,78 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (_) => _RejoinBottomSheet(
-        game: game,
-        opponentName: opponentName,
-        onRejoin: () => _onRejoin(game),
-        onForfeit: () => _onForfeit(game),
+      builder: (_) => PopScope(
+        canPop: false,
+        child: _RejoinBottomSheet(
+          game: game,
+          userId: userId,
+          opponents: opponents,
+        ),
       ),
-    ).then((_) {
-      if (mounted) setState(() => _rejoinSheetShown = false);
-    });
+    );
+
+    final gameService = ref.read(gameServiceProvider);
+    switch (choice) {
+      case _RejoinChoice.rejoin:
+        await _onRejoin(game);
+        break;
+      case _RejoinChoice.decline:
+        _closedRejoinGameId = game.id;
+        try {
+          await gameService.abandonGame(game.id, decline: true);
+        } catch (_) {
+          // The countdown still takes them out
+        }
+        break;
+      case _RejoinChoice.expired:
+      case null:
+        await _showTooLate(game.id);
+        break;
+    }
+    _rejoinSheetShown = false;
+    _offerRejoin();
+  }
+
+  /// Tell the player their time to rejoin is over, and how the game ended.
+  Future<void> _showTooLate(String gameId) async {
+    final gameService = ref.read(gameServiceProvider);
+    Game? game;
+    try {
+      await gameService.resolveAwayPlayers(gameId);
+      game = await gameService.getGame(gameId);
+    } catch (_) {
+      // Offline or a slow server: show the general message
+    }
+    if (!mounted) return;
+
+    final winnerName = game?.winnerName;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(winnerName != null
+          ? S.rejoinTooLateWinner(winnerName)
+          : (game?.isGameOver ?? false)
+              ? S.everyoneLeft
+              : S.rejoinTooLate),
+    ));
   }
 
   Future<void> _onRejoin(Game game) async {
     try {
       await ref.read(gameServiceProvider).rejoinGame(game.id);
-    } catch (_) {
-      // best-effort — GameScreen stream will handle current state
+    } on FirebaseFunctionsException catch (e) {
+      if (e.code == 'deadline-exceeded' || e.code == 'failed-precondition') {
+        await _showTooLate(game.id);
+      } else if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(S.somethingWentWrong)));
+      }
+      return;
     }
     if (mounted) {
+      // Set here too, so the sheet can't come back before GameScreen sets it
+      ref.read(isInActiveGameProvider.notifier).state = true;
       Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => GameScreen(gameId: game.id)),
       );
-    }
-  }
-
-  Future<void> _onForfeit(Game game) async {
-    try {
-      await ref.read(gameServiceProvider).abandonGame(game.id);
-    } catch (_) {
-      // best-effort
     }
   }
 
@@ -564,60 +616,44 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
 // ─── Rejoin Bottom Sheet ──────────────────────────────────────────────────────
 
-class _RejoinBottomSheet extends StatefulWidget {
+enum _RejoinChoice { rejoin, decline, expired }
+
+class _RejoinBottomSheet extends ConsumerStatefulWidget {
   final Game game;
-  final String opponentName;
-  final VoidCallback onRejoin;
-  final VoidCallback onForfeit;
+  final String userId;
+  final List<String> opponents;
 
   const _RejoinBottomSheet({
     required this.game,
-    required this.opponentName,
-    required this.onRejoin,
-    required this.onForfeit,
+    required this.userId,
+    required this.opponents,
   });
 
   @override
-  State<_RejoinBottomSheet> createState() => _RejoinBottomSheetState();
+  ConsumerState<_RejoinBottomSheet> createState() => _RejoinBottomSheetState();
 }
 
-class _RejoinBottomSheetState extends State<_RejoinBottomSheet> {
-  static const int _totalWindowSeconds = 60;
+class _RejoinBottomSheetState extends ConsumerState<_RejoinBottomSheet> {
+  static const int _totalWindowSeconds = 30;
 
-  late int _secondsLeft;
   Timer? _timer;
   bool _acted = false;
+
+  DateTime get _deadline =>
+      widget.game.awayPlayers[widget.userId] ?? DateTime.now();
+  int get _secondsLeft => secondsUntil(_deadline);
 
   @override
   void initState() {
     super.initState();
-    final deadline = widget.game.rejoinDeadline;
-    if (deadline != null) {
-      final remaining = deadline.difference(DateTime.now()).inSeconds;
-      _secondsLeft = remaining > 0 ? remaining : 0;
-    } else {
-      _secondsLeft = 0;
-    }
-
-    if (_secondsLeft > 0) {
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted) return;
-        setState(() => _secondsLeft = _secondsLeft > 0 ? _secondsLeft - 1 : 0);
-        if (_secondsLeft == 0 && !_acted) {
-          _acted = true;
-          _timer?.cancel();
-          Navigator.of(context).pop();
-          widget.onRejoin();
-        }
-      });
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _acted) return;
-        _acted = true;
-        Navigator.of(context).pop();
-        widget.onRejoin();
-      });
-    }
+    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) return;
+      if (_secondsLeft == 0) {
+        _choose(_RejoinChoice.expired);
+      } else {
+        setState(() {});
+      }
+    });
   }
 
   @override
@@ -626,12 +662,25 @@ class _RejoinBottomSheetState extends State<_RejoinBottomSheet> {
     super.dispose();
   }
 
+  void _choose(_RejoinChoice choice) {
+    if (_acted) return;
+    _acted = true;
+    _timer?.cancel();
+    Navigator.of(context).pop(choice);
+  }
+
   @override
   Widget build(BuildContext context) {
+    // The others may play on, or end the game, while this is open
+    ref.listen(rejoinableGameProvider, (_, next) {
+      if (next.hasValue && next.value == null) _choose(_RejoinChoice.expired);
+    });
+    final game = ref.watch(rejoinableGameProvider).valueOrNull ?? widget.game;
+
     final progress = (_secondsLeft / _totalWindowSeconds).clamp(0.0, 1.0);
-    final currentWord = widget.game.currentWord;
-    final wordPot = widget.game.wordPot;
-    final isUrgent = _secondsLeft <= 15;
+    final currentWord = game.currentWord;
+    final wordPot = game.wordPot;
+    final isUrgent = _secondsLeft <= 10;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
@@ -660,7 +709,7 @@ class _RejoinBottomSheetState extends State<_RejoinBottomSheet> {
           const SizedBox(height: 6),
 
           Text(
-            S.rejoinVs(widget.opponentName),
+            S.rejoinVs(widget.opponents.join(', ')),
             style: Theme.of(context)
                 .textTheme
                 .bodyLarge
@@ -713,13 +762,7 @@ class _RejoinBottomSheetState extends State<_RejoinBottomSheet> {
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              onPressed: () {
-                if (_acted) return;
-                _acted = true;
-                _timer?.cancel();
-                Navigator.of(context).pop();
-                widget.onRejoin();
-              },
+              onPressed: () => _choose(_RejoinChoice.rejoin),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 child: Text(
@@ -734,15 +777,11 @@ class _RejoinBottomSheetState extends State<_RejoinBottomSheet> {
           const SizedBox(height: 10),
 
           TextButton(
-            onPressed: () {
-              if (_acted) return;
-              _acted = true;
-              _timer?.cancel();
-              Navigator.of(context).pop();
-              widget.onForfeit();
-            },
+            onPressed: () => _choose(_RejoinChoice.decline),
             child: Text(
-              S.rejoinForfeit(widget.opponentName),
+              widget.opponents.length == 1
+                  ? S.rejoinForfeit(widget.opponents.single)
+                  : S.rejoinDecline,
               style: TextStyle(color: Colors.grey.shade600),
             ),
           ),

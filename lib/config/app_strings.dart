@@ -107,14 +107,11 @@ class S {
       kIsGreek ? 'Πρόκληση!' : 'Challenge!';
   static String waitingFor(String name) =>
       kIsGreek ? 'Αναμονή για $name...' : 'Waiting for $name...';
-  static String enterWordContaining(String word) => kIsGreek
-      ? 'Πληκτρολόγησε μια έγκυρη λέξη που περιέχει "$word":'
-      : 'Enter a valid word containing "$word":';
+  static String enterWordStartingWith(String word) => kIsGreek
+      ? 'Πληκτρολόγησε μια έγκυρη λέξη που ξεκινά με "$word":'
+      : 'Enter a valid word starting with "$word":';
   static String get wordHintChallenge =>
       kIsGreek ? 'π.χ., ΕΦΗΜΕΡΗ' : 'e.g., FRAGILE';
-  static String wordMustContain(String fragment) => kIsGreek
-      ? 'Η λέξη πρέπει να περιέχει "$fragment"'
-      : 'Word must contain "$fragment"';
   static String get wordMinLength => kIsGreek
       ? 'Η λέξη πρέπει να έχει τουλάχιστον 4 γράμματα'
       : 'Word must be at least 4 letters';
@@ -129,9 +126,11 @@ class S {
   static String get continueWord =>
       kIsGreek ? 'Συνέχεια' : 'Continue';
   static String get acceptWord => kIsGreek ? 'Αποδοχή' : 'Accept';
-  static String enterLongerWordStartingWith(String word) => kIsGreek
-      ? 'Πληκτρολόγησε έγκυρη λέξη με μεγαλύτερη αξία που ξεκινά με "$word":'
-      : 'Enter a higher-value valid word starting with "$word":';
+  static String enterLongerWordStartingWith(
+          String fragment, String calledWord) =>
+      kIsGreek
+          ? 'Πληκτρολόγησε έγκυρη λέξη που ξεκινά με "$fragment" και είναι μεγαλύτερη από "$calledWord":'
+          : 'Enter a valid word starting with "$fragment", longer than "$calledWord":';
   static String wordHintContinuation(String f) =>
       kIsGreek ? 'π.χ., $fΩΝΑ' : 'e.g., ${f}FYING';
   static String mustBeLongerThan(String word) => kIsGreek
@@ -152,7 +151,7 @@ class S {
   static String get leaveGame =>
       kIsGreek ? 'Έξοδος από το Παιχνίδι;' : 'Leave Game?';
   static String get leaveGameConfirm =>
-      kIsGreek ? 'Θα χάσεις το παιχνίδι και ο αντίπαλός σου θα κερδίσει.' : 'You will forfeit the game and your opponent will win.';
+      kIsGreek ? 'Θα έχεις 30 δευτερόλεπτα για να επιστρέψεις. Μετά, βγαίνεις από το παιχνίδι.' : 'You will have 30 seconds to come back. After that, you are out of the game.';
   static String get stay => kIsGreek ? 'Μείνε' : 'Stay';
   static String get leave => kIsGreek ? 'Έξοδος' : 'Leave';
   static String get potWon =>
@@ -222,15 +221,24 @@ class S {
   static String nextRoundIn(int n) => kIsGreek
       ? 'Ο επόμενος γύρος ξεκινά σε $n δευτ.'
       : 'Next round will begin in $n sec';
-  static String get opponentLeftTitle =>
-      kIsGreek ? 'Ο αντίπαλος έφυγε' : 'Opponent Left';
-  static String opponentLeftBody(int seconds) => kIsGreek
-      ? 'Αν δεν επιστρέψει σε ${seconds}s, κερδίζεις το παιχνίδι!'
-      : 'If they don\'t return in ${seconds}s, you win!';
-  static String get waitAndWin =>
-      kIsGreek ? 'Περίμενε και κέρδισε' : 'Wait & Win';
-  static String get quitAndLose =>
-      kIsGreek ? 'Έξοδος (χάνεις)' : 'Quit (lose)';
+  static String get waitingForAwayPlayer =>
+      kIsGreek ? 'Αναμονή για παίκτη' : 'Waiting for player';
+  static String turnTimedOutYou(int pts) => kIsGreek
+      ? 'Τέλος χρόνου! Κάθε αντίπαλος παίρνει +$pts'
+      : 'Time ran out! Each opponent gets +$pts';
+  static String turnTimedOut(String name, int pts) => kIsGreek
+      ? 'Τέλος χρόνου για $name: παίρνεις +$pts'
+      : '$name ran out of time: you get +$pts';
+  static String get stillThereTitle =>
+      kIsGreek ? 'Είσαι ακόμα εδώ;' : 'Are you still there?';
+  static String get stillThereBody => kIsGreek
+      ? 'Ο χρόνος σου τελείωσε δύο φορές. Επίστρεψε, αλλιώς βγαίνεις από το παιχνίδι.'
+      : 'Your time ran out twice. Come back, or you are out of the game.';
+  static String get imBack => kIsGreek ? 'Επέστρεψα' : "I'm back";
+  static String playerIsOut(String name) =>
+      kIsGreek ? '$name: εκτός παιχνιδιού' : '$name is out';
+  static String get everyoneLeft =>
+      kIsGreek ? 'Όλοι έφυγαν από το παιχνίδι' : 'Everyone left the game';
 
   // ─── Rejoin Sheet ─────────────────────────────────────────────────────────
 
@@ -243,10 +251,18 @@ class S {
   static String rejoinWordPot(int pts) =>
       kIsGreek ? 'Pot λέξης: $pts πόντοι' : 'Word pot: $pts pts';
   static String rejoinSeconds(int s) =>
-      kIsGreek ? '$s δευτερόλεπτα — επιστροφή αυτόματα!' : '$s seconds — auto-rejoining!';
+      kIsGreek ? '$s δευτερόλεπτα για να επιστρέψεις' : '$s seconds left to rejoin';
   static String get rejoinNow => kIsGreek ? 'Επιστροφή Τώρα' : 'Rejoin Now';
   static String rejoinForfeit(String name) =>
       kIsGreek ? 'Όχι ευχαριστώ — $name κερδίζει' : 'No thanks — let $name win';
+  static String get rejoinDecline =>
+      kIsGreek ? 'Όχι ευχαριστώ — έξοδος' : 'No thanks — leave the game';
+  static String rejoinTooLateWinner(String name) => kIsGreek
+      ? 'Ο χρόνος για επιστροφή τελείωσε — $name κέρδισε'
+      : 'Too late to rejoin — $name won';
+  static String get rejoinTooLate => kIsGreek
+      ? 'Ο χρόνος για επιστροφή τελείωσε — είσαι εκτός παιχνιδιού'
+      : 'Too late to rejoin — you are out of the game';
 
   // ─── Auth Screen ──────────────────────────────────────────────────────────
 

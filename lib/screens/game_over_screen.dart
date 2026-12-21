@@ -265,6 +265,8 @@ class _GameOverScreenState extends ConsumerState<GameOverScreen> {
   String _formatEndReason(String reason) {
     switch (reason) {
       case 'target_reached':
+      case 'target_score_reached':
+      case 'word_call_timeout': // The points for it reached the target
         return S.winnerReachedScore(widget.game.winnerName!, widget.game.settings.targetScore);
       case 'challenge_won':
         return S.winnerWonChallenge(widget.game.winnerName!);
@@ -275,6 +277,8 @@ class _GameOverScreenState extends ConsumerState<GameOverScreen> {
       case 'forfeit':
       case 'opponent_forfeited':
         return S.opponentForfeited;
+      case 'both_forfeited':
+        return S.everyoneLeft;
       default:
         return reason;
     }

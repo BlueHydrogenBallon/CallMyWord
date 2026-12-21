@@ -46,14 +46,17 @@ export function getPreviousPlayerIndex(
 /**
  * Calculate the turn deadline based on settings
  */
-export function calculateTurnDeadline(settings: GameSettings): Timestamp | null {
+export function calculateTurnDeadline(
+  settings: GameSettings,
+  extraMs = 0
+): Timestamp | null {
   if (!settings.turnTimeoutSeconds) {
     return null;
   }
 
-  const deadline = new Date();
-  deadline.setSeconds(deadline.getSeconds() + settings.turnTimeoutSeconds);
-  return Timestamp.fromDate(deadline);
+  return Timestamp.fromMillis(
+    Date.now() + settings.turnTimeoutSeconds * 1000 + extraMs
+  );
 }
 
 /**

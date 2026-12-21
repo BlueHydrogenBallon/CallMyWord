@@ -1,5 +1,6 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { getDatabase } from "firebase-admin/database";
 import { getFirestore, FieldValue, Timestamp } from "firebase-admin/firestore";
 import {
   Game,
@@ -20,6 +21,7 @@ import {
 } from "./types";
 import {
   getLetterPoints,
+  calculateBluffBonus,
   calculateWordPot,
   calculateDefenderWinScore,
   calculateChallengerWinScore,
@@ -27,11 +29,30 @@ import {
   validateClaimedWord,
   getNextPlayerIndex,
   getPreviousPlayerIndex,
-  calculateTurnDeadline,
   calculateChallengeDeadline,
+  calculateTurnDeadline,
+  HEARTBEAT_TIMEOUT_MS,
+  awayFields,
+  buildLeaveUpdate,
+  buildRejoinUpdate,
+  getRemainingPlayerIds,
+  hasResponseExpired,
+  isActiveGame,
+  isAway,
+  owesResponse,
+  resetAwayResponses,
+  turnFields,
+  withoutEliminated,
 } from "./utils";
 
 const db = getFirestore();
+
+/** Players must rejoin before they can act again. */
+function assertNotAway(game: Game, playerId: string): void {
+  if (isAway(game, playerId)) {
+    throw new HttpsError("failed-precondition", "You left this game");
+  }
+}
 
 // ═══════════════════════════════════════════════════════════════
 // SUBMIT MOVE (Add Letter)
@@ -99,6 +120,7 @@ export const submitMove = onCall<SubmitMoveRequest>(async (request) => {
     if (game.players[playerId].isEliminated) {
       throw new HttpsError("failed-precondition", "You are eliminated");
     }
+    assertNotAway(game, playerId);
 
     // Calculate new word and pot
     const previousWord = game.currentWord;
@@ -149,10 +171,9 @@ export const submitMove = onCall<SubmitMoveRequest>(async (request) => {
     transaction.update(gameRef, {
       currentWord: newWord,
       wordPot: newWordPot,
-      currentPlayerIndex: nextPlayerIndex,
+      ...turnFields(game, nextPlayerIndex),
       turnNumber: game.turnNumber + 1,
       wordTurnNumber: game.wordTurnNumber + 1,
-      turnDeadline: calculateTurnDeadline(game.settings),
       lastAction,
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -206,6 +227,7 @@ export const initiateChallenge = onCall<InitiateChallengeRequest>(
       if (currentPlayerId !== challengerId) {
         throw new HttpsError("failed-precondition", "Not your turn");
       }
+      assertNotAway(game, challengerId);
 
       // Validate minimum letters for challenge
       if (game.currentWord.length < game.settings.minFragmentToChallenge) {
@@ -223,13 +245,17 @@ export const initiateChallenge = onCall<InitiateChallengeRequest>(
         );
       }
 
-      // Get challenged player (previous player who added last letter)
+      // Get challenged player: whoever added the last letter, even if they
+      // have since gone out of the game
       const previousPlayerIndex = getPreviousPlayerIndex(
         game.playerIds,
         game.players,
         game.currentPlayerIndex
       );
-      const challengedPlayerId = game.playerIds[previousPlayerIndex];
+      const challengedPlayerId =
+        game.lastAction?.type === "add_letter"
+          ? game.lastAction.playerId
+          : game.playerIds[previousPlayerIndex];
 
       // Can't challenge yourself
       if (challengedPlayerId === challengerId) {
@@ -254,6 +280,12 @@ export const initiateChallenge = onCall<InitiateChallengeRequest>(
         otherPlayerVotes: {},
       };
 
+      // Nobody can prove the word of a player who is out
+      if (game.players[challengedPlayerId].isEliminated) {
+        resolveUnprovenChallenge(transaction, gameRef, game, pendingChallenge);
+        return { success: true, pendingChallenge: null };
+      }
+
       // Write turn history
       const turnRef = gameRef
         .collection("turns")
@@ -272,6 +304,8 @@ export const initiateChallenge = onCall<InitiateChallengeRequest>(
       transaction.update(gameRef, {
         status: "challenge_pending",
         pendingChallenge,
+        turnDeadline: null,
+        awayPlayers: resetAwayResponses(game),
         turnNumber: game.turnNumber + 1,
         wordTurnNumber: game.wordTurnNumber + 1,
         updatedAt: FieldValue.serverTimestamp(),
@@ -344,10 +378,19 @@ export const respondToChallenge = onCall<RespondToChallengeRequest>(
           "You are not the challenged player"
         );
       }
+      assertNotAway(game, responderId);
 
       // Check deadline
-      if (challenge.responseDeadline.toDate() < new Date()) {
+      if (hasResponseExpired(game, responderId, Date.now())) {
         throw new HttpsError("deadline-exceeded", "Response time has expired");
+      }
+
+      // Not an answer to this challenge: let them try again
+      if (!normalizedWord.startsWith(challenge.wordFragment)) {
+        throw new HttpsError(
+          "invalid-argument",
+          `Word must start with "${challenge.wordFragment}"`
+        );
       }
 
       // Validate the claimed word
@@ -442,17 +485,19 @@ export const respondToChallenge = onCall<RespondToChallengeRequest>(
         };
       }
 
-      // Check for game winner
-      const winCheck = checkForWinner(
-        updatedPlayers,
-        game.settings.targetScore
-      );
-
       // Loser starts next round
       const loserId = validationResult.isValid
         ? challenge.challengerId
         : challenge.challengedPlayerId;
       const nextPlayerIndex = game.playerIds.indexOf(loserId);
+
+      // Check for game winner
+      const winCheck = checkForWinner(
+        withoutEliminated(updatedPlayers),
+        game.settings.targetScore,
+        game.playerIds,
+        loserId
+      );
 
       // Build scoring details
       const scoringDetails: ScoringDetails = {
@@ -543,7 +588,7 @@ export const respondToChallenge = onCall<RespondToChallengeRequest>(
         gameUpdate.turnDeadline = null;
       } else {
         gameUpdate.status = "in_progress";
-        gameUpdate.turnDeadline = calculateTurnDeadline(game.settings);
+        Object.assign(gameUpdate, turnFields(game, nextPlayerIndex, { newRound: true }));
       }
 
       transaction.update(gameRef, gameUpdate);
@@ -610,8 +655,10 @@ export const voteOnChallenge = onCall<VoteOnChallengeRequest>(
         throw new HttpsError("already-exists", "You already voted");
       }
 
+      assertNotAway(game, voterId);
+
       // Check deadline
-      if (challenge.responseDeadline.toDate() < new Date()) {
+      if (hasResponseExpired(game, voterId, Date.now())) {
         throw new HttpsError("deadline-exceeded", "Response time has expired");
       }
 
@@ -656,10 +703,9 @@ export const checkChallengeTimeouts = onSchedule(
       const challenge = game.pendingChallenge;
 
       if (!challenge) continue;
-      if (challenge.responseDeadline.toDate() > now.toDate()) continue;
+      if (!hasResponseExpired(game, challenge.challengedPlayerId, now.toMillis())) continue;
 
-      await handleChallengeTimeout(gameDoc.id);
-      challengesProcessed++;
+      if (await handleChallengeTimeout(gameDoc.id)) challengesProcessed++;
     }
 
     if (challengesProcessed > 0) {
@@ -675,13 +721,11 @@ export const checkChallengeTimeouts = onSchedule(
     let wordCallsProcessed = 0;
     for (const gameDoc of expiredWordCalls.docs) {
       const game = gameDoc.data() as Game;
-      const wordCall = game.pendingWordCall;
 
-      if (!wordCall) continue;
-      if (wordCall.responseDeadline.toDate() > now.toDate()) continue;
+      if (!game.pendingWordCall) continue;
+      if (!hasExpiredResponder(game, now.toMillis())) continue;
 
-      await handleWordCallTimeout(gameDoc.id);
-      wordCallsProcessed++;
+      if (await handleWordCallTimeout(gameDoc.id)) wordCallsProcessed++;
     }
 
     if (wordCallsProcessed > 0) {
@@ -691,193 +735,247 @@ export const checkChallengeTimeouts = onSchedule(
 );
 
 /**
+ * Called by players when the time to respond to a challenge or word call runs
+ * out, so nobody waits for the scheduler. The server checks the clock.
+ */
+export const claimResponseTimeout = onCall<{ gameId: string }>(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Must be signed in");
+  }
+  const playerId = request.auth.uid;
+  const gameId = readGameId(request.data);
+
+  const { status } = await db.runTransaction((t) =>
+    getGameForPlayer(t, gameId, playerId)
+  );
+  const timedOut =
+    status === "challenge_pending"
+      ? await handleChallengeTimeout(gameId)
+      : status === "word_call_pending" && (await handleWordCallTimeout(gameId));
+  return { success: true, timedOut };
+});
+
+/**
  * Handle a challenge timeout - challenger wins by default
  */
-async function handleChallengeTimeout(gameId: string): Promise<void> {
-  await db.runTransaction(async (transaction) => {
+async function handleChallengeTimeout(gameId: string): Promise<boolean> {
+  return db.runTransaction(async (transaction) => {
     const gameRef = db.collection("games").doc(gameId);
     const freshDoc = await transaction.get(gameRef);
 
-    if (!freshDoc.exists) return;
+    if (!freshDoc.exists) return false;
 
     const freshGame = freshDoc.data() as Game;
 
     // Verify still in challenge_pending
-    if (freshGame.status !== "challenge_pending") return;
-    if (!freshGame.pendingChallenge) return;
+    if (freshGame.status !== "challenge_pending") return false;
+    if (!freshGame.pendingChallenge) return false;
 
     const challenge = freshGame.pendingChallenge;
 
-    // Verify deadline passed
-    if (challenge.responseDeadline.toDate() > new Date()) return;
-
-    // Challenger wins (defender couldn't respond)
-    const scoringResult = calculateChallengerWinScore(
-      challenge.wordFragment,
-      challenge.challengerId,
-      challenge.challengerName,
-      freshGame.settings.dictionary
-    );
-
-    // Update scores
-    const updatedPlayers = { ...freshGame.players };
-    const previousScore = updatedPlayers[scoringResult.winnerId].score;
-    const newScore = previousScore + scoringResult.totalAwarded;
-    updatedPlayers[scoringResult.winnerId] = {
-      ...updatedPlayers[scoringResult.winnerId],
-      score: newScore,
-    };
-
-    // Multi-player: joiners also get bluff bonus on timeout (defender failed)
-    const otherVotes = challenge.otherPlayerVotes || {};
-    for (const [voterId, voteData] of Object.entries(otherVotes)) {
-      if (voteData.type === "join") {
-        const joinerScore = calculateChallengerWinScore(
-          challenge.wordFragment,
-          voterId,
-          freshGame.players[voterId].displayName,
-          freshGame.settings.dictionary
-        );
-        updatedPlayers[voterId] = {
-          ...updatedPlayers[voterId],
-          score: updatedPlayers[voterId].score + joinerScore.totalAwarded,
-        };
-      }
+    // Verify deadline passed (it is on hold while the challenged player is away)
+    if (!hasResponseExpired(freshGame, challenge.challengedPlayerId, Date.now())) {
+      return false;
     }
 
-    // Check for winner
-    const winCheck = checkForWinner(
-      updatedPlayers,
-      freshGame.settings.targetScore
-    );
+    resolveUnprovenChallenge(transaction, gameRef, freshGame, challenge);
+    return true;
+  });
+}
 
-    // Loser (defender) starts next round
-    const nextPlayerIndex = freshGame.playerIds.indexOf(
-      challenge.challengedPlayerId
-    );
+/**
+ * Settle a challenge the challenged player did not answer, because their time
+ * ran out or they are out of the game.
+ */
+function resolveUnprovenChallenge(
+  transaction: FirebaseFirestore.Transaction,
+  gameRef: FirebaseFirestore.DocumentReference,
+  game: Game,
+  challenge: PendingChallenge
+): void {
+  // Challenger wins (defender couldn't respond)
+  const scoringResult = calculateChallengerWinScore(
+    challenge.wordFragment,
+    challenge.challengerId,
+    challenge.challengerName,
+    game.settings.dictionary
+  );
 
-    // Build scoring details
-    const scoringDetails: ScoringDetails = {
-      wordPot: scoringResult.wordPot,
-      wordBonus: null,
-      bluffBonus: scoringResult.bluffBonus,
-      totalAwarded: scoringResult.totalAwarded,
-      awardedTo: scoringResult.winnerId,
-      awardedToName: scoringResult.winnerName,
-      breakdown: `Timeout: ${scoringResult.breakdown}`,
-    };
+  // Update scores
+  const updatedPlayers = { ...game.players };
+  const previousScore = updatedPlayers[scoringResult.winnerId].score;
+  const newScore = previousScore + scoringResult.totalAwarded;
+  updatedPlayers[scoringResult.winnerId] = {
+    ...updatedPlayers[scoringResult.winnerId],
+    score: newScore,
+  };
 
-    const lastAction: LastAction = {
-      playerId: challenge.challengedPlayerId,
-      playerName: challenge.challengedPlayerName,
-      type: "challenge_timeout",
-      letter: null,
-      previousWord: challenge.wordFragment,
-      resultingWord: "",
-      challengeResult: {
-        challengerId: challenge.challengerId,
-        challengerName: challenge.challengerName,
-        challengedPlayerId: challenge.challengedPlayerId,
-        challengedPlayerName: challenge.challengedPlayerName,
-        wordFragment: challenge.wordFragment,
-        claimedWord: null,
-        wasWordValid: false,
-        failureReason: "Response timeout",
-        loserId: challenge.challengedPlayerId,
-        loserName: challenge.challengedPlayerName,
-        livesLost: 0,
-        wasEliminated: false,
-      },
-      scoringDetails,
-      timestamp: Timestamp.now(),
-    };
+  // Multi-player: joiners also get bluff bonus on timeout (defender failed)
+  const otherVotes = challenge.otherPlayerVotes || {};
+  for (const [voterId, voteData] of Object.entries(otherVotes)) {
+    if (voteData.type === "join") {
+      const joinerScore = calculateChallengerWinScore(
+        challenge.wordFragment,
+        voterId,
+        game.players[voterId].displayName,
+        game.settings.dictionary
+      );
+      updatedPlayers[voterId] = {
+        ...updatedPlayers[voterId],
+        score: updatedPlayers[voterId].score + joinerScore.totalAwarded,
+      };
+    }
+  }
 
-    // Write turn history
-    const turnRef = gameRef
-      .collection("turns")
-      .doc(String(freshGame.turnNumber + 1));
-    transaction.set(turnRef, {
-      turnNumber: freshGame.turnNumber + 1,
-      playerId: challenge.challengedPlayerId,
-      playerDisplayName: challenge.challengedPlayerName,
-      actionType: "challenge_timeout",
-      timestamp: FieldValue.serverTimestamp(),
-    });
+  // Check for winner
+  const winCheck = checkForWinner(
+    withoutEliminated(updatedPlayers),
+    game.settings.targetScore,
+    game.playerIds,
+    challenge.challengedPlayerId
+  );
 
-    // Build challenge history entry for timeout
-    const historyEntry: ChallengeHistoryEntry = {
+  // Loser (defender) starts next round
+  const nextPlayerIndex = game.playerIds.indexOf(
+    challenge.challengedPlayerId
+  );
+
+  // Build scoring details
+  const scoringDetails: ScoringDetails = {
+    wordPot: scoringResult.wordPot,
+    wordBonus: null,
+    bluffBonus: scoringResult.bluffBonus,
+    totalAwarded: scoringResult.totalAwarded,
+    awardedTo: scoringResult.winnerId,
+    awardedToName: scoringResult.winnerName,
+    breakdown: `Timeout: ${scoringResult.breakdown}`,
+  };
+
+  const lastAction: LastAction = {
+    playerId: challenge.challengedPlayerId,
+    playerName: challenge.challengedPlayerName,
+    type: "challenge_timeout",
+    letter: null,
+    previousWord: challenge.wordFragment,
+    resultingWord: "",
+    challengeResult: {
+      challengerId: challenge.challengerId,
+      challengerName: challenge.challengerName,
+      challengedPlayerId: challenge.challengedPlayerId,
+      challengedPlayerName: challenge.challengedPlayerName,
       wordFragment: challenge.wordFragment,
       claimedWord: null,
       wasWordValid: false,
-      winnerId: scoringResult.winnerId,
-      winnerName: scoringResult.winnerName,
-      pointsAwarded: scoringResult.totalAwarded,
-      timestamp: Timestamp.now(),
-      challengerName: challenge.challengerName,
-      challengedPlayerName: challenge.challengedPlayerName,
-    };
+      failureReason: "Response timeout",
+      loserId: challenge.challengedPlayerId,
+      loserName: challenge.challengedPlayerName,
+      livesLost: 0,
+      wasEliminated: false,
+    },
+    scoringDetails,
+    timestamp: Timestamp.now(),
+  };
 
-    const gameUpdate: Record<string, unknown> = {
-      currentWord: "",
-      wordPot: 0,
-      pendingChallenge: null,
-      currentPlayerIndex: nextPlayerIndex,
-      turnNumber: freshGame.turnNumber + 1,
-      wordTurnNumber: 1,
-      players: updatedPlayers,
-      lastAction,
-      challengeHistory: FieldValue.arrayUnion(historyEntry),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-
-    if (winCheck.hasWinner) {
-      gameUpdate.status = "completed";
-      gameUpdate.winnerId = winCheck.winnerId;
-      gameUpdate.winnerName = winCheck.winnerName;
-      gameUpdate.endReason = "challenge_timeout";
-      gameUpdate.turnDeadline = null;
-    } else {
-      gameUpdate.status = "in_progress";
-      gameUpdate.turnDeadline = calculateTurnDeadline(freshGame.settings);
-    }
-
-    transaction.update(gameRef, gameUpdate);
+  // Write turn history
+  const turnRef = gameRef
+    .collection("turns")
+    .doc(String(game.turnNumber + 1));
+  transaction.set(turnRef, {
+    turnNumber: game.turnNumber + 1,
+    playerId: challenge.challengedPlayerId,
+    playerDisplayName: challenge.challengedPlayerName,
+    actionType: "challenge_timeout",
+    timestamp: FieldValue.serverTimestamp(),
   });
+
+  // Build challenge history entry for timeout
+  const historyEntry: ChallengeHistoryEntry = {
+    wordFragment: challenge.wordFragment,
+    claimedWord: null,
+    wasWordValid: false,
+    winnerId: scoringResult.winnerId,
+    winnerName: scoringResult.winnerName,
+    pointsAwarded: scoringResult.totalAwarded,
+    timestamp: Timestamp.now(),
+    challengerName: challenge.challengerName,
+    challengedPlayerName: challenge.challengedPlayerName,
+  };
+
+  const gameUpdate: Record<string, unknown> = {
+    currentWord: "",
+    wordPot: 0,
+    pendingChallenge: null,
+    currentPlayerIndex: nextPlayerIndex,
+    turnNumber: game.turnNumber + 1,
+    wordTurnNumber: 1,
+    players: updatedPlayers,
+    lastAction,
+    challengeHistory: FieldValue.arrayUnion(historyEntry),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  if (winCheck.hasWinner) {
+    gameUpdate.status = "completed";
+    gameUpdate.winnerId = winCheck.winnerId;
+    gameUpdate.winnerName = winCheck.winnerName;
+    gameUpdate.endReason = "challenge_timeout";
+    gameUpdate.turnDeadline = null;
+  } else {
+    gameUpdate.status = "in_progress";
+    Object.assign(gameUpdate, turnFields(game, nextPlayerIndex, { newRound: true }));
+  }
+
+  transaction.update(gameRef, gameUpdate);
+}
+
+/** Whether anyone who still has to respond to a word call is out of time. */
+function hasExpiredResponder(game: Game, nowMs: number): boolean {
+  return game.playerIds.some(
+    (id) => owesResponse(game, id) && hasResponseExpired(game, id, nowMs)
+  );
 }
 
 /**
  * Handle a word call timeout - caller wins if their word is valid
  */
-async function handleWordCallTimeout(gameId: string): Promise<void> {
-  await db.runTransaction(async (transaction) => {
+async function handleWordCallTimeout(gameId: string): Promise<boolean> {
+  return db.runTransaction(async (transaction) => {
     const gameRef = db.collection("games").doc(gameId);
     const freshDoc = await transaction.get(gameRef);
 
-    if (!freshDoc.exists) return;
+    if (!freshDoc.exists) return false;
 
     const freshGame = freshDoc.data() as Game;
 
     // Verify still in word_call_pending
-    if (freshGame.status !== "word_call_pending") return;
-    if (!freshGame.pendingWordCall) return;
+    if (freshGame.status !== "word_call_pending") return false;
+    if (!freshGame.pendingWordCall) return false;
 
     const wordCall = freshGame.pendingWordCall;
 
-    // Verify deadline passed
-    if (wordCall.responseDeadline.toDate() > new Date()) return;
+    // Verify a deadline passed (they are on hold for players who are away)
+    if (!hasExpiredResponder(freshGame, Date.now())) return false;
 
-    // Multi-player: fill in missing votes as "accept" (timeout default)
+    // Multi-player: missing votes become "accept" once that player's time is up
     const isMultiPlayer = wordCall.allResponderIds && wordCall.allResponderIds.length > 1;
     if (isMultiPlayer) {
       const filledVotes = { ...(wordCall.responderVotes || {}) };
       for (const id of wordCall.allResponderIds!) {
-        if (!(id in filledVotes)) {
+        if (!(id in filledVotes) && hasResponseExpired(freshGame, id, Date.now())) {
           filledVotes[id] = {
             type: "accept" as const,
             playerName: freshGame.players[id].displayName,
             votedAt: Timestamp.now(),
           };
         }
+      }
+      // Someone who is away, or just came back, can still respond
+      if (!wordCall.allResponderIds!.every((id) => id in filledVotes)) {
+        transaction.update(gameRef, {
+          "pendingWordCall.responderVotes": filledVotes,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        return false;
       }
       // Resolve using multi-player logic
       resolveMultiPlayerWordCall(
@@ -887,7 +985,7 @@ async function handleWordCallTimeout(gameId: string): Promise<void> {
         wordCall,
         filledVotes
       );
-      return;
+      return true;
     }
 
     // Legacy 2-player timeout path
@@ -929,8 +1027,10 @@ async function handleWordCallTimeout(gameId: string): Promise<void> {
 
     // Check for winner
     const winCheck = checkForWinner(
-      updatedPlayers,
-      freshGame.settings.targetScore
+      withoutEliminated(updatedPlayers),
+      freshGame.settings.targetScore,
+      freshGame.playerIds,
+      loserId
     );
 
     // Loser starts next round
@@ -1014,10 +1114,11 @@ async function handleWordCallTimeout(gameId: string): Promise<void> {
       gameUpdate.turnDeadline = null;
     } else {
       gameUpdate.status = "in_progress";
-      gameUpdate.turnDeadline = calculateTurnDeadline(freshGame.settings);
+      Object.assign(gameUpdate, turnFields(freshGame, nextPlayerIndex, { newRound: true }));
     }
 
     transaction.update(gameRef, gameUpdate);
+    return true;
   });
 }
 
@@ -1066,6 +1167,7 @@ export const callWord = onCall<CallWordRequest>(async (request) => {
     if (currentPlayerId !== callerId) {
       throw new HttpsError("failed-precondition", "Not your turn");
     }
+    assertNotAway(game, callerId);
 
     // Validate word starts with current fragment
     if (!normalizedWord.startsWith(game.currentWord.toUpperCase())) {
@@ -1128,6 +1230,8 @@ export const callWord = onCall<CallWordRequest>(async (request) => {
     transaction.update(gameRef, {
       status: "word_call_pending",
       pendingWordCall,
+      turnDeadline: null,
+      awayPlayers: resetAwayResponses(game),
       turnNumber: game.turnNumber + 1,
       wordTurnNumber: game.wordTurnNumber + 1,
       updatedAt: FieldValue.serverTimestamp(),
@@ -1189,9 +1293,26 @@ export const respondToWordCall = onCall<RespondToWordCallRequest>(
       const wordCall = game.pendingWordCall!;
 
       // Check deadline (5s grace period for network latency)
-      const deadlineMs = wordCall.responseDeadline.toDate().getTime() + 5000;
-      if (deadlineMs < Date.now()) {
+      assertNotAway(game, responderId);
+      if (hasResponseExpired(game, responderId, Date.now(), 5000)) {
         throw new HttpsError("deadline-exceeded", "Response time has expired");
+      }
+
+      // Not a continuation of this call: let them respond again
+      if (responseType === "continue") {
+        const word = continuationWord!.trim().toUpperCase();
+        if (!word.startsWith(wordCall.wordFragment)) {
+          throw new HttpsError(
+            "invalid-argument",
+            `Word must start with "${wordCall.wordFragment}"`
+          );
+        }
+        if (word.length <= wordCall.calledWord.length) {
+          throw new HttpsError(
+            "invalid-argument",
+            `Word must be longer than "${wordCall.calledWord}"`
+          );
+        }
       }
 
       // Multi-player path: use allResponderIds if available
@@ -1365,7 +1486,7 @@ function resolveMultiPlayerWordCall(
       case "challenge": {
         if (!calledWordValid.isValid) {
           // Successful challenge — voter wins bluff bonus
-          const bluffBonus = Math.max(2, Math.floor(wordPot * 0.3));
+          const bluffBonus = calculateBluffBonus(wordPot);
           voterPoints = bluffBonus;
           voterWon = true;
         }
@@ -1409,8 +1530,11 @@ function resolveMultiPlayerWordCall(
 
     playerResults[voterId] = {
       responseType: vote.type,
-      continuationWord: vote.continuationWord ?? undefined,
-      wasContinuationValid: voterContinuationValid,
+      // Left out when not set, as Firestore rejects undefined
+      ...(vote.continuationWord && { continuationWord: vote.continuationWord }),
+      ...(voterContinuationValid !== undefined && {
+        wasContinuationValid: voterContinuationValid,
+      }),
       pointsAwarded: voterPoints,
       won: voterWon,
     };
@@ -1449,20 +1573,27 @@ function resolveMultiPlayerWordCall(
     overallWinnerName = wordCall.callerName;
   }
 
-  // Check for game winner
-  const winCheck = checkForWinner(updatedPlayers, game.settings.targetScore);
-
   // Determine who starts next round: if caller's word was valid and they earned points,
   // the lowest scorer among non-callers starts; otherwise caller starts
   let loserId: string;
   if (calledWordValid.isValid && callerTotalEarned > 0) {
-    // Find the first voter who lost their bet
-    const loser = Object.entries(playerResults).find(([, r]) => !r.won);
+    // Find the first voter still in the game who lost their bet
+    const loser = Object.entries(playerResults).find(
+      ([id, r]) => !r.won && !game.players[id].isEliminated
+    );
     loserId = loser ? loser[0] : wordCall.callerId;
   } else {
     loserId = wordCall.callerId;
   }
   const nextPlayerIndex = game.playerIds.indexOf(loserId);
+
+  // Check for game winner
+  const winCheck = checkForWinner(
+    withoutEliminated(updatedPlayers),
+    game.settings.targetScore,
+    game.playerIds,
+    loserId
+  );
 
   // Build scoring details (summary — caller perspective)
   const scoringDetails: ScoringDetails | null = overallPointsAwarded > 0
@@ -1551,7 +1682,7 @@ function resolveMultiPlayerWordCall(
     gameUpdate.turnDeadline = null;
   } else {
     gameUpdate.status = "in_progress";
-    gameUpdate.turnDeadline = calculateTurnDeadline(game.settings);
+    Object.assign(gameUpdate, turnFields(game, nextPlayerIndex, { newRound: true }));
   }
 
   transaction.update(gameRef, gameUpdate);
@@ -1578,14 +1709,7 @@ async function handleContinueResponse(
   wordCall: PendingWordCall,
   continuationWord: string
 ): Promise<Record<string, unknown>> {
-  // Validate continuation word starts with the original fragment (case-insensitive)
   const fragmentUpper = wordCall.wordFragment.toUpperCase();
-  if (!continuationWord.startsWith(fragmentUpper)) {
-    throw new HttpsError(
-      "invalid-argument",
-      `Word must start with "${wordCall.wordFragment}"`
-    );
-  }
 
   // Validate both words (ensure uppercase for dictionary lookup)
   const calledWordValid = validateClaimedWord(
@@ -1677,7 +1801,7 @@ async function handleWordCallChallengeResponse(
     winnerId = wordCall.responderId;
     winnerName = wordCall.responderName;
     const wordPot = calculateWordPot(wordCall.wordFragment, game.settings.dictionary);
-    pointsAwarded = Math.max(2, Math.floor(wordPot * 0.3));
+    pointsAwarded = calculateBluffBonus(wordPot);
     loserId = wordCall.callerId;
   } else {
     // Challenge failed - caller wins with their valid word
@@ -1787,7 +1911,12 @@ function finalizeWordCallResponse(
   }
 
   // Check for game winner
-  const winCheck = checkForWinner(updatedPlayers, game.settings.targetScore);
+  const winCheck = checkForWinner(
+    withoutEliminated(updatedPlayers),
+    game.settings.targetScore,
+    game.playerIds,
+    loserId
+  );
 
   // Loser starts next round
   const nextPlayerIndex = game.playerIds.indexOf(loserId);
@@ -1879,7 +2008,7 @@ function finalizeWordCallResponse(
     gameUpdate.turnDeadline = null;
   } else {
     gameUpdate.status = "in_progress";
-    gameUpdate.turnDeadline = calculateTurnDeadline(game.settings);
+    Object.assign(gameUpdate, turnFields(game, nextPlayerIndex, { newRound: true }));
   }
 
   transaction.update(gameRef, gameUpdate);
@@ -1897,69 +2026,153 @@ function finalizeWordCallResponse(
 }
 
 // ═══════════════════════════════════════════════════════════════
-// ABANDON GAME (Player forfeits mid-game)
+// TURN TIMEOUT
+// When a player's turn runs out, every opponent gets the bluff bonus and the
+// same turn goes on with a new clock. From the second time on the same turn,
+// the player also counts as having left.
 // ═══════════════════════════════════════════════════════════════
 
-export const abandonGame = onCall<{ gameId: string }>(async (request) => {
+/** Leaves room for a letter that was played in the last moment. */
+const TURN_GRACE_MS = 1000;
+
+async function handleTurnTimeout(gameId: string): Promise<boolean> {
+  return db.runTransaction(async (transaction) => {
+    const gameRef = db.collection("games").doc(gameId);
+    const gameDoc = await transaction.get(gameRef);
+    if (!gameDoc.exists) return false;
+
+    const game = gameDoc.data() as Game;
+    if (!game.turnDeadline) return false;
+
+    // No turn is being played: stop the scheduler from finding this game
+    if (game.status !== "in_progress") {
+      transaction.update(gameRef, { turnDeadline: null });
+      return false;
+    }
+    if (game.turnDeadline.toMillis() + TURN_GRACE_MS > Date.now()) return false;
+
+    const playerId = game.playerIds[game.currentPlayerIndex];
+    const playerName = game.players[playerId].displayName;
+    const pointsAwarded = calculateBluffBonus(game.wordPot);
+    const turnTimeouts = (game.turnTimeouts ?? 0) + 1;
+
+    const players = { ...game.players };
+    for (const id of getRemainingPlayerIds(game)) {
+      if (id === playerId) continue;
+      players[id] = { ...players[id], score: players[id].score + pointsAwarded };
+    }
+
+    transaction.set(
+      gameRef.collection("turns").doc(String(game.turnNumber + 1)),
+      {
+        turnNumber: game.turnNumber + 1,
+        playerId,
+        playerDisplayName: playerName,
+        actionType: "turn_timeout",
+        pointsAwarded,
+        timestamp: FieldValue.serverTimestamp(),
+      }
+    );
+
+    const winCheck = checkForWinner(
+      withoutEliminated(players),
+      game.settings.targetScore,
+      game.playerIds,
+      playerId
+    );
+    transaction.update(gameRef, {
+      players,
+      turnNumber: game.turnNumber + 1,
+      turnTimeouts,
+      // Not lastAction: that still tells who added the last letter
+      lastTurnTimeout: {
+        playerId,
+        playerName,
+        pointsAwarded,
+        timestamp: Timestamp.now(),
+      },
+      turnDeadline: winCheck.hasWinner
+        ? null
+        : calculateTurnDeadline(game.settings),
+      ...(winCheck.hasWinner && {
+        status: "completed",
+        winnerId: winCheck.winnerId,
+        winnerName: winCheck.winnerName,
+        endReason: "target_score_reached",
+      }),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    if (!winCheck.hasWinner && turnTimeouts >= 2) {
+      markAsAway(transaction, gameRef, game, playerId, { timedOut: true });
+    }
+    return true;
+  });
+}
+
+/** Called by players when a turn runs out. The server checks the clock. */
+export const claimTurnTimeout = onCall<{ gameId: string }>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Must be signed in");
   }
-
-  const { gameId } = request.data;
   const playerId = request.auth.uid;
+  const gameId = readGameId(request.data);
 
-  if (!gameId || typeof gameId !== "string") {
+  await db.runTransaction((t) => getGameForPlayer(t, gameId, playerId));
+  return { success: true, timedOut: await handleTurnTimeout(gameId) };
+});
+
+/** Backstop for turns that run out while no player's app is open. */
+export const checkTurnTimeouts = onSchedule("every 1 minutes", async () => {
+  const snapshot = await db
+    .collection("games")
+    .where("turnDeadline", "<=", Timestamp.now())
+    .limit(100)
+    .get();
+
+  for (const gameDoc of snapshot.docs) {
+    try {
+      await handleTurnTimeout(gameDoc.id);
+    } catch (err) {
+      console.error(`Failed to time out the turn in ${gameDoc.id}:`, err);
+    }
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════
+// LEAVING AND REJOINING
+// A player who leaves has 30 seconds to come back. The others play on, and
+// only wait if the turn reaches the player who left. After that they are out.
+// ═══════════════════════════════════════════════════════════════
+
+const heartbeatRef = (gameId: string, playerId: string) =>
+  getDatabase().ref(`gamePresence/${gameId}/${playerId}/lastSeen`);
+
+function readGameId(data: { gameId?: unknown } | undefined): string {
+  if (!data?.gameId || typeof data.gameId !== "string") {
     throw new HttpsError("invalid-argument", "Missing gameId");
   }
+  return data.gameId;
+}
 
-  const gameRef = db.collection("games").doc(gameId);
+/** Load a game inside a transaction, checking that the player is in it. */
+async function getGameForPlayer(
+  transaction: FirebaseFirestore.Transaction,
+  gameId: string,
+  playerId: string
+): Promise<Game> {
+  const gameDoc = await transaction.get(db.collection("games").doc(gameId));
+  if (!gameDoc.exists) throw new HttpsError("not-found", "Game not found");
 
-  await db.runTransaction(async (transaction) => {
-    const gameDoc = await transaction.get(gameRef);
-    if (!gameDoc.exists) throw new HttpsError("not-found", "Game not found");
+  const game = gameDoc.data() as Game;
+  if (!game.playerIds.includes(playerId)) {
+    throw new HttpsError("permission-denied", "Not a player in this game");
+  }
+  return game;
+}
 
-    const game = gameDoc.data() as Game;
-
-    if (!game.playerIds.includes(playerId)) {
-      throw new HttpsError("permission-denied", "Not a player in this game");
-    }
-
-    if (
-      game.status === "in_progress" ||
-      game.status === "challenge_pending" ||
-      game.status === "word_call_pending"
-    ) {
-      // Player is leaving an active game — give the opponent 60 s to wait.
-      // The opponent can choose to quit immediately or wait for auto-win.
-      transaction.update(gameRef, {
-        status: "waiting_for_rejoin",
-        abandonedBy: playerId,
-        rejoinDeadline: Timestamp.fromMillis(Date.now() + 60 * 1000),
-        pendingChallenge: null,
-        pendingWordCall: null,
-        turnDeadline: null,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    } else if (game.status === "waiting_for_rejoin") {
-      if (game.abandonedBy === playerId) {
-        // Player A called abandon again — no-op (use rejoinGame to come back)
-        return;
-      }
-      // Player B chose to quit while waiting — no winner, both forfeited
-      transaction.update(gameRef, {
-        status: "abandoned",
-        winnerId: null,
-        winnerName: null,
-        endReason: "both_forfeited",
-        abandonedBy: FieldValue.delete(),
-        rejoinDeadline: FieldValue.delete(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    // completed / abandoned — no-op
-  });
-
-  // Cancel the lobby so matchmaking won't redirect back here
+/** Cancel the game's lobby so matchmaking won't redirect back to it. */
+async function cancelLobbyForGame(gameId: string): Promise<void> {
   try {
     const lobbySnap = await db
       .collection("lobbies")
@@ -1975,49 +2188,228 @@ export const abandonGame = onCall<{ gameId: string }>(async (request) => {
   } catch {
     // Non-critical
   }
+}
 
-  return { success: true };
-});
+/**
+ * Take a player out of the game for good. The last player left wins;
+ * otherwise the round carries on without them.
+ */
+function removePlayer(
+  transaction: FirebaseFirestore.Transaction,
+  gameRef: FirebaseFirestore.DocumentReference,
+  before: Game,
+  playerId: string
+): void {
+  const { [playerId]: _removed, ...stillAway } = before.awayPlayers ?? {};
+  const game: Game = {
+    ...before,
+    ...awayFields(stillAway),
+    players: {
+      ...before.players,
+      [playerId]: { ...before.players[playerId], isEliminated: true },
+    },
+  };
+  const update: Record<string, unknown> = {
+    ...awayFields(stillAway),
+    players: game.players,
+    updatedAt: FieldValue.serverTimestamp(),
+  };
 
-// ═══════════════════════════════════════════════════════════════
-// REJOIN GAME (Player A returns within the 60-second window)
-// ═══════════════════════════════════════════════════════════════
+  // Last player left: they win and take the pot
+  const remaining = getRemainingPlayerIds(game);
+  if (remaining.length <= 1) {
+    const winnerId = remaining[0] ?? null;
+    const winner = winnerId ? game.players[winnerId] : null;
+    transaction.update(gameRef, {
+      ...update,
+      ...awayFields({}),
+      players: winnerId && winner
+        ? {
+            ...game.players,
+            [winnerId]: { ...winner, score: winner.score + (game.wordPot ?? 0) },
+          }
+        : game.players,
+      status: winnerId ? "completed" : "abandoned",
+      winnerId,
+      winnerName: winner?.displayName ?? null,
+      endReason: winnerId ? "opponent_forfeited" : "both_forfeited",
+      wordPot: 0,
+      pendingChallenge: null,
+      pendingWordCall: null,
+      turnDeadline: null,
+    });
+    return;
+  }
 
+  // Their turn passes to the next player, on the same fragment and pot
+  if (
+    game.status === "in_progress" &&
+    game.playerIds[game.currentPlayerIndex] === playerId
+  ) {
+    Object.assign(update, turnFields(game, game.currentPlayerIndex));
+  }
+  transaction.update(gameRef, update);
+
+  // Settle anything they still had to respond to
+  if (!owesResponse(game, playerId)) return;
+  const playerName = game.players[playerId].displayName;
+
+  if (game.status === "challenge_pending" && game.pendingChallenge) {
+    const challenge = game.pendingChallenge;
+    if (challenge.challengedPlayerId === playerId) {
+      resolveUnprovenChallenge(transaction, gameRef, game, challenge);
+    } else {
+      transaction.update(gameRef, {
+        "pendingChallenge.otherPlayerVotes": {
+          ...challenge.otherPlayerVotes,
+          [playerId]: { type: "pass", playerName, votedAt: Timestamp.now() },
+        },
+      });
+    }
+  } else if (game.pendingWordCall) {
+    const wordCall = game.pendingWordCall;
+    const votes = {
+      ...wordCall.responderVotes,
+      [playerId]: { type: "accept" as const, playerName, votedAt: Timestamp.now() },
+    };
+    if ((wordCall.allResponderIds ?? []).every((id) => id in votes)) {
+      resolveMultiPlayerWordCall(transaction, gameRef, game, wordCall, votes);
+    } else {
+      transaction.update(gameRef, { "pendingWordCall.responderVotes": votes });
+    }
+  }
+}
+
+/**
+ * Start a player's countdown to come back. If nobody is left to play, the game
+ * ends without a winner instead.
+ */
+function markAsAway(
+  transaction: FirebaseFirestore.Transaction,
+  gameRef: FirebaseFirestore.DocumentReference,
+  game: Game,
+  playerId: string,
+  options?: { timedOut: boolean }
+): void {
+  const othersAway = getRemainingPlayerIds(game).every(
+    (id) => id === playerId || isAway(game, id)
+  );
+  transaction.update(gameRef, {
+    ...(othersAway
+      ? {
+          ...awayFields({}),
+          status: "abandoned",
+          winnerId: null,
+          winnerName: null,
+          endReason: "both_forfeited",
+          pendingChallenge: null,
+          pendingWordCall: null,
+          turnDeadline: null,
+        }
+      : buildLeaveUpdate(game, playerId, Date.now(), options)),
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+}
+
+/** Take out everyone whose time to come back has run out. */
+async function removeExpiredPlayers(gameId: string): Promise<void> {
+  const gameRef = db.collection("games").doc(gameId);
+
+  // One player per transaction, as each removal can change the whole game
+  for (;;) {
+    const result = await db.runTransaction(async (transaction) => {
+      const gameDoc = await transaction.get(gameRef);
+      if (!gameDoc.exists) return "done";
+      const game = gameDoc.data() as Game;
+
+      // The game ended some other way: nobody can rejoin it any more
+      if (!isActiveGame(game)) {
+        if (game.nextAwayDeadline) transaction.update(gameRef, awayFields({}));
+        return "done";
+      }
+
+      const now = Date.now();
+      const expired = Object.entries(game.awayPlayers ?? {})
+        .filter(([, away]) => away.rejoinDeadline.toMillis() <= now)
+        .sort(
+          ([, a], [, b]) =>
+            a.rejoinDeadline.toMillis() - b.rejoinDeadline.toMillis()
+        );
+      if (expired.length === 0) return "done";
+
+      removePlayer(transaction, gameRef, game, expired[0][0]);
+      return "removed";
+    });
+
+    if (result === "done") return;
+    await cancelLobbyForGame(gameId);
+  }
+}
+
+/**
+ * Leave a game. The player can rejoin for 30 seconds, unless they pass
+ * `decline` to give up their place at once.
+ */
+export const abandonGame = onCall<{ gameId: string; decline?: boolean }>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Must be signed in");
+    }
+    const playerId = request.auth.uid;
+    const gameId = readGameId(request.data);
+    const decline = request.data.decline === true;
+    const gameRef = db.collection("games").doc(gameId);
+
+    await db.runTransaction(async (transaction) => {
+      const game = await getGameForPlayer(transaction, gameId, playerId);
+      if (!isActiveGame(game) || game.players[playerId].isEliminated) return;
+
+      if (decline) {
+        removePlayer(transaction, gameRef, game, playerId);
+        return;
+      }
+      if (isAway(game, playerId)) return;
+
+      markAsAway(transaction, gameRef, game, playerId);
+    });
+
+    await cancelLobbyForGame(gameId);
+    return { success: true };
+  }
+);
+
+/** Come back to a game within the 30 seconds. */
 export const rejoinGame = onCall<{ gameId: string }>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Must be signed in");
   }
-
-  const { gameId } = request.data;
   const playerId = request.auth.uid;
+  const gameId = readGameId(request.data);
 
-  if (!gameId || typeof gameId !== "string") {
-    throw new HttpsError("invalid-argument", "Missing gameId");
-  }
-
-  const gameRef = db.collection("games").doc(gameId);
-
+  let refreshed = false;
   await db.runTransaction(async (transaction) => {
-    const gameDoc = await transaction.get(gameRef);
-    if (!gameDoc.exists) throw new HttpsError("not-found", "Game not found");
+    const game = await getGameForPlayer(transaction, gameId, playerId);
+    const deadline = game.awayPlayers?.[playerId]?.rejoinDeadline;
 
-    const game = gameDoc.data() as Game;
-
-    if (game.status !== "waiting_for_rejoin") {
-      throw new HttpsError("failed-precondition", "Game is not waiting for rejoin");
+    if (!isActiveGame(game)) {
+      throw new HttpsError("failed-precondition", "Game is not active");
     }
-    if (game.abandonedBy !== playerId) {
-      throw new HttpsError("permission-denied", "You did not abandon this game");
-    }
-    if (game.rejoinDeadline && game.rejoinDeadline.toDate() < new Date()) {
+    if (
+      game.players[playerId].isEliminated ||
+      (deadline && deadline.toMillis() <= Date.now())
+    ) {
       throw new HttpsError("deadline-exceeded", "Rejoin window has expired");
     }
+    if (!deadline) return; // Already back
 
-    transaction.update(gameRef, {
-      status: "in_progress",
-      abandonedBy: FieldValue.delete(),
-      rejoinDeadline: FieldValue.delete(),
-      turnDeadline: calculateTurnDeadline(game.settings),
+    // Refresh the heartbeat first, so an old one can't mark them away again
+    if (!refreshed) {
+      await heartbeatRef(gameId, playerId).set(Date.now());
+      refreshed = true;
+    }
+
+    transaction.update(db.collection("games").doc(gameId), {
+      ...buildRejoinUpdate(game, playerId, Date.now()),
       updatedAt: FieldValue.serverTimestamp(),
     });
   });
@@ -2025,81 +2417,84 @@ export const rejoinGame = onCall<{ gameId: string }>(async (request) => {
   return { success: true };
 });
 
-// ═══════════════════════════════════════════════════════════════
-// CLAIM ABANDON WIN (Player B calls when the rejoin timer expires)
-// ═══════════════════════════════════════════════════════════════
+/**
+ * Report that another player seems to have lost contact. The server checks
+ * their heartbeat itself, so a wrong or false report has no effect.
+ */
+export const reportMissingPlayer = onCall<{ gameId: string; playerId: string }>(
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Must be signed in");
+    }
+    const reporterId = request.auth.uid;
+    const gameId = readGameId(request.data);
+    const missingId = request.data.playerId;
+    if (!missingId || typeof missingId !== "string" || /[.#$[\]/]/.test(missingId)) {
+      throw new HttpsError("invalid-argument", "Missing playerId");
+    }
 
-export const claimAbandonWin = onCall<{ gameId: string }>(async (request) => {
+    const marked = await db.runTransaction(async (transaction) => {
+      const game = await getGameForPlayer(transaction, gameId, reporterId);
+      if (
+        !isActiveGame(game) ||
+        missingId === reporterId ||
+        !game.playerIds.includes(missingId) ||
+        game.players[missingId].isEliminated ||
+        game.players[reporterId].isEliminated ||
+        isAway(game, missingId) ||
+        isAway(game, reporterId)
+      ) {
+        return false;
+      }
+
+      // No heartbeat at all means an app version that doesn't send them
+      const lastSeen = (await heartbeatRef(gameId, missingId).get()).val();
+      if (
+        typeof lastSeen !== "number" ||
+        Date.now() - lastSeen < HEARTBEAT_TIMEOUT_MS
+      ) {
+        return false;
+      }
+
+      transaction.update(db.collection("games").doc(gameId), {
+        ...buildLeaveUpdate(game, missingId, Date.now()),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+
+    return { success: true, marked };
+  }
+);
+
+/** Called by players when a countdown ends, so nobody waits for the scheduler. */
+export const resolveAwayPlayers = onCall<{ gameId: string }>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Must be signed in");
   }
-
-  const { gameId } = request.data;
   const playerId = request.auth.uid;
+  const gameId = readGameId(request.data);
 
-  if (!gameId || typeof gameId !== "string") {
-    throw new HttpsError("invalid-argument", "Missing gameId");
-  }
-
-  const gameRef = db.collection("games").doc(gameId);
-
-  await db.runTransaction(async (transaction) => {
-    const gameDoc = await transaction.get(gameRef);
-    if (!gameDoc.exists) throw new HttpsError("not-found", "Game not found");
-
-    const game = gameDoc.data() as Game;
-
-    if (game.status !== "waiting_for_rejoin") {
-      throw new HttpsError("failed-precondition", "Game is not waiting for rejoin");
-    }
-
-    if (!game.playerIds.includes(playerId)) {
-      throw new HttpsError("permission-denied", "Not a player in this game");
-    }
-
-    // Only the non-abandoning player can claim the win
-    if (game.abandonedBy === playerId) {
-      throw new HttpsError("permission-denied", "You abandoned this game");
-    }
-
-    // Deadline must have passed
-    if (game.rejoinDeadline && game.rejoinDeadline.toDate() > new Date()) {
-      throw new HttpsError("failed-precondition", "Rejoin window has not expired yet");
-    }
-
-    const winnerName = game.players[playerId]?.displayName ?? null;
-    const wordPot = game.wordPot ?? 0;
-    const currentScore = game.players[playerId]?.score ?? 0;
-
-    transaction.update(gameRef, {
-      status: "completed",
-      winnerId: playerId,
-      winnerName,
-      endReason: "opponent_forfeited",
-      [`players.${playerId}.score`]: currentScore + wordPot,
-      wordPot: 0,
-      abandonedBy: FieldValue.delete(),
-      rejoinDeadline: FieldValue.delete(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  });
-
-  // Cancel the lobby
-  try {
-    const lobbySnap = await db
-      .collection("lobbies")
-      .where("gameId", "==", gameId)
-      .limit(1)
-      .get();
-    if (!lobbySnap.empty) {
-      await lobbySnap.docs[0].ref.update({
-        status: "cancelled",
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-  } catch { /* non-critical */ }
-
+  await db.runTransaction((t) => getGameForPlayer(t, gameId, playerId));
+  await removeExpiredPlayers(gameId);
   return { success: true };
+});
+
+/** Backstop for countdowns that end while no player's app is open. */
+export const checkAwayPlayers = onSchedule("every 1 minutes", async () => {
+  const snapshot = await db
+    .collection("games")
+    .where("nextAwayDeadline", "<=", Timestamp.now())
+    .limit(50)
+    .get();
+
+  for (const gameDoc of snapshot.docs) {
+    try {
+      await removeExpiredPlayers(gameDoc.id);
+    } catch (err) {
+      console.error(`Failed to resolve away players in ${gameDoc.id}:`, err);
+    }
+  }
 });
 
 // ═══════════════════════════════════════════════════════════════
@@ -2132,71 +2527,6 @@ export const cleanupStaleGames = onSchedule("every 2 minutes", async () => {
     return;
   }
 
-  // Phase 2: resolve expired waiting_for_rejoin games → opponent wins
-  const waitingSnapshot = await db
-    .collection("games")
-    .where("status", "==", "waiting_for_rejoin")
-    .limit(20)
-    .get();
-
-  const now = new Date();
-  const expiredWaiting = waitingSnapshot.docs.filter((doc) => {
-    const deadline = doc.data().rejoinDeadline as Timestamp | undefined;
-    return deadline && deadline.toDate() < now;
-  });
-
-  for (const gameDoc of expiredWaiting) {
-    try {
-      const game = gameDoc.data() as Game;
-      const winnerId = game.playerIds.find((id: string) => id !== game.abandonedBy) ?? null;
-      const winnerName = winnerId ? (game.players[winnerId]?.displayName ?? null) : null;
-      const wordPot = game.wordPot ?? 0;
-      const winnerScore = winnerId ? (game.players[winnerId]?.score ?? 0) : 0;
-
-      await db.runTransaction(async (tx) => {
-        const freshDoc = await tx.get(gameDoc.ref);
-        if (!freshDoc.exists) return;
-        if (freshDoc.data()?.status !== "waiting_for_rejoin") return;
-
-        const updates: Record<string, unknown> = {
-          status: "completed",
-          winnerId,
-          winnerName,
-          endReason: "opponent_forfeited",
-          abandonedBy: FieldValue.delete(),
-          rejoinDeadline: FieldValue.delete(),
-          updatedAt: FieldValue.serverTimestamp(),
-        };
-
-        // Award the word pot to the winner's score
-        if (winnerId && wordPot > 0) {
-          updates[`players.${winnerId}.score`] = winnerScore + wordPot;
-          updates.wordPot = 0;
-        }
-
-        tx.update(gameDoc.ref, updates);
-      });
-
-      try {
-        const lobbySnap = await db
-          .collection("lobbies")
-          .where("gameId", "==", gameDoc.id)
-          .limit(1)
-          .get();
-        if (!lobbySnap.empty) {
-          await lobbySnap.docs[0].ref.update({
-            status: "cancelled",
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-        }
-      } catch { /* non-critical */ }
-
-      console.log(`Expired rejoin: game ${gameDoc.id}, winner: ${winnerName}`);
-    } catch (err) {
-      console.error(`Failed to resolve expired rejoin for game ${gameDoc.id}:`, err);
-    }
-  }
-
   console.log(`Found ${staleGameDocs.length} stale games to abandon`);
 
   for (const gameDoc of staleGameDocs) {
@@ -2207,7 +2537,7 @@ export const cleanupStaleGames = onSchedule("every 2 minutes", async () => {
       // For in_progress: currentPlayerIndex is the player who hasn't moved.
       // For pending states: same logic — the current player is the slow one.
       const offenderId = game.playerIds[game.currentPlayerIndex];
-      const winnerId = game.playerIds.find((id: string) => id !== offenderId) ?? null;
+      const winnerId = getRemainingPlayerIds(game).find((id) => id !== offenderId) ?? null;
       const winnerName = winnerId ? (game.players[winnerId]?.displayName ?? null) : null;
 
       await db.runTransaction(async (tx) => {
@@ -2225,6 +2555,7 @@ export const cleanupStaleGames = onSchedule("every 2 minutes", async () => {
           pendingChallenge: null,
           pendingWordCall: null,
           turnDeadline: null,
+          ...awayFields({}),
           updatedAt: FieldValue.serverTimestamp(),
         });
       });
