@@ -15,7 +15,7 @@
     "update-descriptions": "node --experimental-strip-types src/scripts/update-greek-descriptions.ts"
   },
   "engines": {
-    "node": "20"
+    "node": "24"
   },
   "main": "lib/index.js",
   "dependencies": {
