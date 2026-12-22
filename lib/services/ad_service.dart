@@ -8,7 +8,9 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 class AdIds {
   // kDebugMode is true with `flutter run`, false with `flutter build --release`
-  static const bool _isTest = kDebugMode;
+  // TEST_ADS is for builds we install ourselves: tapping our own real ads
+  // can get the AdMob account suspended.
+  static const bool _isTest = kDebugMode || bool.fromEnvironment('TEST_ADS');
 
   // Google's official test IDs — safe to commit, never trigger policy violations
   static const _androidTestBanner = 'ca-app-pub-3940256099942544/6300978111';

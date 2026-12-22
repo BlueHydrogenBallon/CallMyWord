@@ -38,10 +38,10 @@ Or play online: $webPlayUrl''';
   /// Share via platform share sheet (generic share)
   Future<void> shareInvite(String inviteCode) async {
     final message = buildInviteMessage(inviteCode);
-    await Share.share(
-      message,
+    await SharePlus.instance.share(ShareParams(
+      text: message,
       subject: 'Join me on Call My Word!',
-    );
+    ));
   }
 
   /// Share via email
