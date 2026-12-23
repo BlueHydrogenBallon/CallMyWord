@@ -150,8 +150,9 @@ class S {
       kIsGreek ? 'Τρέχον τμήμα: $f' : 'Current fragment: $f';
   static String get leaveGame =>
       kIsGreek ? 'Έξοδος από το Παιχνίδι;' : 'Leave Game?';
-  static String get leaveGameConfirm =>
-      kIsGreek ? 'Θα έχεις 30 δευτερόλεπτα για να επιστρέψεις. Μετά, βγαίνεις από το παιχνίδι.' : 'You will have 30 seconds to come back. After that, you are out of the game.';
+  static String leaveGameConfirm(int s, {required bool onTurn}) => kIsGreek
+      ? '${onTurn ? 'Ο χρόνος της σειράς σου συνεχίζει να τρέχει. ' : ''}Θα έχεις $s δευτερόλεπτα για να επιστρέψεις. Μετά, βγαίνεις από το παιχνίδι.'
+      : '${onTurn ? 'Your turn clock keeps running. ' : ''}You will have $s seconds to come back. After that, you are out of the game.';
   static String get stay => kIsGreek ? 'Μείνε' : 'Stay';
   static String get leave => kIsGreek ? 'Έξοδος' : 'Leave';
   static String get potWon =>

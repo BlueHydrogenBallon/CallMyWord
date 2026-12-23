@@ -4,6 +4,7 @@
   "description": "E2E gameplay test helpers for CallMyWord",
   "scripts": {
     "start-game": "node tests/start-game.js",
+    "three-players": "node tests/three-players.js",
     "serve": "flutter run --profile -d web-server --web-port 3000",
     "install:browsers": "npx playwright install chromium"
   },

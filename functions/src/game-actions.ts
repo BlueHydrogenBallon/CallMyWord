@@ -2052,6 +2052,8 @@ async function handleTurnTimeout(gameId: string): Promise<boolean> {
     if (game.turnDeadline.toMillis() + TURN_GRACE_MS > Date.now()) return false;
 
     const playerId = game.playerIds[game.currentPlayerIndex];
+    // Their countdown to come back ends with the turn: that takes them out
+    if (isAway(game, playerId)) return false;
     const playerName = game.players[playerId].displayName;
     const pointsAwarded = calculateBluffBonus(game.wordPot);
     const turnTimeouts = (game.turnTimeouts ?? 0) + 1;
@@ -2080,6 +2082,9 @@ async function handleTurnTimeout(gameId: string): Promise<boolean> {
       game.playerIds,
       playerId
     );
+    const turnDeadline = winCheck.hasWinner
+      ? null
+      : calculateTurnDeadline(game.settings);
     transaction.update(gameRef, {
       players,
       turnNumber: game.turnNumber + 1,
@@ -2091,9 +2096,7 @@ async function handleTurnTimeout(gameId: string): Promise<boolean> {
         pointsAwarded,
         timestamp: Timestamp.now(),
       },
-      turnDeadline: winCheck.hasWinner
-        ? null
-        : calculateTurnDeadline(game.settings),
+      turnDeadline,
       ...(winCheck.hasWinner && {
         status: "completed",
         winnerId: winCheck.winnerId,
@@ -2104,7 +2107,10 @@ async function handleTurnTimeout(gameId: string): Promise<boolean> {
     });
 
     if (!winCheck.hasWinner && turnTimeouts >= 2) {
-      markAsAway(transaction, gameRef, game, playerId, { timedOut: true });
+      // The new turn's clock runs while they are away
+      markAsAway(transaction, gameRef, { ...game, turnDeadline }, playerId, {
+        timedOut: true,
+      });
     }
     return true;
   });

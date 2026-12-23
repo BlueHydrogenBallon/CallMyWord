@@ -78,8 +78,6 @@ export type GameStatus = "in_progress" | "challenge_pending" | "word_call_pendin
 /** A player who left and can still come back. */
 export interface AwayPlayer {
   rejoinDeadline: Timestamp;
-  // Turn time they had left, if they left on their own turn
-  turnMsLeft: number | null;
   // Time they had left to respond to a pending challenge or word call
   responseMsLeft: number | null;
   // Marked as away for running out of time twice, not for leaving. Their app

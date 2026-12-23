@@ -136,7 +136,8 @@ class GameService {
     return snapshot.docs.map((doc) => Game.fromFirestore(doc)).toList();
   }
 
-  /// Leave a game. The player can rejoin for 30 seconds, unless they
+  /// Leave a game. The player can rejoin for 30 seconds (less if that is all
+  /// that is left on their turn clock), unless they
   /// [decline] to give up their place at once.
   Future<void> abandonGame(String gameId, {bool decline = false}) async {
     final callable = _functions.httpsCallable('abandonGame');

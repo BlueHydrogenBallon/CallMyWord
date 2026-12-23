@@ -55,17 +55,24 @@ Feature: Rejoin game
       When Kostas rejoins in time
       Then it is Kostas's turn, with 60 seconds to play
 
-    # A second timeout on the same turn counts as leaving, so no time is left.
-    Scenario Outline: A player who left on their own turn gets back the time they had
+    # The turn clock kept running while they were away
+    Scenario Outline: A player who left on their own turn gets what is left on the clock
       Given a game between Petros and Giannis
       And Petros left on their own turn with <left> seconds on the turn clock
-      When Petros rejoins in time
+      When Petros rejoins <away> seconds later
       Then Petros has <resumed> seconds to play
 
       Examples:
-        | left | resumed |
-        | 40   | 40      |
-        | 0    | 60      |
+        | left | away | resumed |
+        | 45   | 20   | 25      |
+        | 20   | 15   | 5       |
+
+    # A second timeout on the same turn counts as leaving, with a new turn
+    Scenario: A player who timed out twice comes back
+      Given a game between Petros and Giannis
+      And Petros's turn ran out twice, so Petros is treated as having left
+      When Petros confirms and rejoins 10 seconds later
+      Then Petros has 50 seconds to play
 
     Scenario: A challenged player still has to answer
       Given a game between Petros and Giannis

@@ -30,7 +30,7 @@ dependencies:
   audioplayers: ^6.1.0
 
   # Sharing
-  share_plus: ^7.2.1
+  share_plus: ^13.3.1
   url_launcher: ^6.2.1
 
   # Animations
@@ -40,7 +40,7 @@ dependencies:
   http: ^1.2.0
 
   # Ads
-  google_mobile_ads: ^5.1.0
+  google_mobile_ads: ^9.3.0
 
 dev_dependencies:
   flutter_test:

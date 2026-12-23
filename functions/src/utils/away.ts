@@ -2,7 +2,10 @@ import { Timestamp } from "firebase-admin/firestore";
 import { AwayPlayer, Game, Player } from "../types";
 import { calculateTurnDeadline, getNextPlayerIndex } from "./game-helpers";
 
-/** How long a player who left has to come back. */
+/**
+ * How long a player who left has to come back. Less if they left on their own
+ * turn with less than this on the turn clock.
+ */
 export const REJOIN_WINDOW_MS = 30 * 1000;
 
 /**
@@ -160,19 +163,20 @@ export function buildLeaveUpdate(
   const msLeft = (deadline: Timestamp | null) =>
     deadline ? Math.max(0, deadline.toMillis() - nowMs) : null;
 
+  // The turn clock keeps running, so they can't have longer to come back
+  // than is left on it
+  const turnMsLeft = isOnTurn ? msLeft(game.turnDeadline) : null;
+  const rejoinMs = Math.min(REJOIN_WINDOW_MS, turnMsLeft ?? REJOIN_WINDOW_MS);
+
   const away: AwayPlayer = {
-    rejoinDeadline: Timestamp.fromMillis(nowMs + REJOIN_WINDOW_MS),
-    turnMsLeft: isOnTurn ? msLeft(game.turnDeadline) : null,
+    rejoinDeadline: Timestamp.fromMillis(nowMs + rejoinMs),
     responseMsLeft: owesResponse(game, playerId)
       ? msLeft(getResponseDeadline(game, playerId))
       : null,
     timedOut,
   };
 
-  return {
-    ...awayFields({ ...game.awayPlayers, [playerId]: away }),
-    ...(isOnTurn ? { turnDeadline: null } : {}),
-  };
+  return awayFields({ ...game.awayPlayers, [playerId]: away });
 }
 
 /** Game changes for a player coming back in time. */
@@ -185,14 +189,14 @@ export function buildRejoinUpdate(
   const update: Partial<Game> = awayFields(others);
   if (!away) return update;
 
-  // On turn: the time they had, or a full turn if it was not running or used up.
+  // On turn: whatever is left on the clock, which ran on while they were away.
+  // A turn that reached them while they were away starts now.
   if (
     game.status === "in_progress" &&
-    game.playerIds[game.currentPlayerIndex] === playerId
+    game.playerIds[game.currentPlayerIndex] === playerId &&
+    !game.turnDeadline
   ) {
-    update.turnDeadline = away.turnMsLeft
-      ? Timestamp.fromMillis(nowMs + away.turnMsLeft)
-      : calculateTurnDeadline(game.settings);
+    update.turnDeadline = calculateTurnDeadline(game.settings);
   }
 
   // Still has to respond: the time they had, or all of it if it started without them.

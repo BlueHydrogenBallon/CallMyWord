@@ -4,6 +4,7 @@
  */
 const { test, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
+const { Timestamp } = require("firebase-admin/firestore");
 const {
   actions, call, game, inSeconds, letterBy, newGame, onTurn, reset, runOut,
   secondsLeft, setLastSeen, COMP, G, K, P,
@@ -63,10 +64,11 @@ test("out before their turn: the current turn is not interrupted", async () => {
   assert.equal(onTurn(), P, "Kostas is skipped");
 });
 
-test("out while the game waits: the next player gets the turn", async () => {
+test("out on their own turn: the next player gets the turn", async () => {
   newGame([P, G, K], { ...COMP, currentPlayerIndex: 2 });
   await call("abandonGame", K);
-  assert.equal(game().turnDeadline, null);
+  assert.equal(secondsLeft(game().turnDeadline), 60, "the turn clock runs on");
+  assert.equal(secondsLeft(game().awayPlayers[K].rejoinDeadline), 30);
   await runOut(K, P);
   assert.deepEqual([game().currentWord, game().wordPot, onTurn()], ["COMP", 10, P]);
   assert.equal(secondsLeft(game().turnDeadline), 60);
@@ -227,15 +229,40 @@ test("the scheduler settles countdowns nobody is watching", async () => {
 
 // ─── Rejoin game ────────────────────────────────────────────────────────────
 
-for (const [left, resumed] of [[40, 40], [0, 60]]) {
-  test(`left on their own turn with ${left}s: resumes with ${resumed}s`, async () => {
-    newGame([P, G], { turnDeadline: inSeconds(left) });
-    await call("abandonGame", P);
-    await call("rejoinGame", P);
-    assert.equal(secondsLeft(game().turnDeadline), resumed);
-    assert.deepEqual(game().awayPlayers, {});
-  });
-}
+/** Let `seconds` go by for the turn clock and a player's countdown. */
+const timePasses = (seconds, id) => {
+  const earlier = (t) => Timestamp.fromMillis(t.toMillis() - seconds * 1000);
+  game().turnDeadline = earlier(game().turnDeadline);
+  game().awayPlayers[id].rejoinDeadline = earlier(game().awayPlayers[id].rejoinDeadline);
+};
+
+test("the turn clock runs on while the player is away", async () => {
+  newGame([P, G], { turnDeadline: inSeconds(45) });
+  await call("abandonGame", P);
+  assert.equal(secondsLeft(game().awayPlayers[P].rejoinDeadline), 30);
+  timePasses(20, P);
+  await call("rejoinGame", P);
+  assert.equal(secondsLeft(game().turnDeadline), 25);
+  assert.deepEqual(game().awayPlayers, {});
+});
+
+test("left with less than 30s on the turn: that long to come back", async () => {
+  newGame([P, G, K], { turnDeadline: inSeconds(20) });
+  await call("abandonGame", P);
+  assert.equal(secondsLeft(game().awayPlayers[P].rejoinDeadline), 20);
+  assert.equal(secondsLeft(game().turnDeadline), 20);
+
+  // Both run out together: out of the game, not a turn timeout
+  timePasses(21.5, P);
+  game().nextAwayDeadline = game().awayPlayers[P].rejoinDeadline;
+  await call("claimTurnTimeout", G);
+  assert.deepEqual([game().players[G].score, game().players[K].score], [0, 0]);
+  await assert.rejects(call("rejoinGame", P), /expired/);
+  await call("resolveAwayPlayers", G);
+  assert.equal(game().players[P].isEliminated, true);
+  assert.equal(onTurn(), G);
+  assert.equal(secondsLeft(game().turnDeadline), 60);
+});
 
 test("the turn arrived while away: a full turn on return", async () => {
   newGame([P, G, K], { currentPlayerIndex: 1 });
