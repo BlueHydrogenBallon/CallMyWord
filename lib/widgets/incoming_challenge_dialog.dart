@@ -27,20 +27,52 @@ class IncomingChallengeDialog extends ConsumerStatefulWidget {
 class _IncomingChallengeDialogState
     extends ConsumerState<IncomingChallengeDialog> {
   Timer? _countdownTimer;
+  StreamSubscription<FriendChallenge?>? _challengeSubscription;
   late int _remainingSeconds;
   bool _isResponding = false;
+  bool _isClosed = false;
 
   @override
   void initState() {
     super.initState();
     _remainingSeconds = widget.challenge.remainingSeconds;
     _startCountdown();
+    // Close if the invitation is withdrawn while it is on screen
+    _challengeSubscription = ref
+        .read(friendChallengeServiceProvider)
+        .watchChallenge(widget.challenge.id)
+        .listen(_onChallengeChanged, onError: (Object _) {});
   }
 
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _challengeSubscription?.cancel();
     super.dispose();
+  }
+
+  void _onChallengeChanged(FriendChallenge? challenge) {
+    // Our own answer also changes it: that closes the dialog its own way
+    if (!mounted || _isClosed || _isResponding) return;
+    if (challenge != null && challenge.status == ChallengeStatus.pending) return;
+
+    final String? message;
+    if (challenge?.status == ChallengeStatus.cancelled) {
+      message = challenge!.cancelReason == 'not_enough_players'
+          ? S.partyNotEnoughPlayers
+          : challenge.isParty
+              ? S.partyCancelledByHost(challenge.challengerName)
+              : S.challengeCancelledBy(challenge.challengerName);
+    } else {
+      message = null; // Expired: the countdown already showed it
+    }
+
+    _isClosed = true;
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pop();
+    if (message != null) {
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   void _startCountdown() {
@@ -50,7 +82,8 @@ class _IncomingChallengeDialogState
       } else {
         timer.cancel();
         // Auto-dismiss when expired
-        if (mounted) {
+        if (mounted && !_isClosed) {
+          _isClosed = true;
           Navigator.of(context).pop();
         }
       }
@@ -170,6 +203,7 @@ class _IncomingChallengeDialogState
         await partyService.joinPartyLobby(lobbyId, widget.challenge.id);
 
         if (mounted) {
+          _isClosed = true;
           Navigator.of(context).pop(); // Close dialog
           Navigator.of(context).push(
             MaterialPageRoute(
@@ -187,6 +221,7 @@ class _IncomingChallengeDialogState
             await challengeService.acceptChallenge(widget.challenge.id);
 
         if (mounted) {
+          _isClosed = true;
           Navigator.of(context).pop(); // Close dialog
           Navigator.of(context).push(
             MaterialPageRoute(
@@ -214,7 +249,8 @@ class _IncomingChallengeDialogState
       final challengeService = ref.read(friendChallengeServiceProvider);
       await challengeService.declineChallenge(widget.challenge.id);
 
-      if (mounted) {
+      if (mounted && !_isClosed) {
+        _isClosed = true;
         Navigator.of(context).pop();
       }
     } catch (e) {

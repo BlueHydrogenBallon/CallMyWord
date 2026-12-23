@@ -26,6 +26,7 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
   bool _isStarting = false;
   bool _isLeaving = false;
   bool _navigatedToGame = false;
+  bool _isClosing = false; // Leaving this screen; never pop it twice
 
   @override
   Widget build(BuildContext context) {
@@ -67,16 +68,9 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
               );
             }
 
-            // Lobby was cancelled
+            // Lobby was cancelled, by the host or for lack of players
             if (lobby.status == LobbyStatus.cancelled) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) {
-                  Navigator.of(context).pop();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(S.partyCancelled)),
-                  );
-                }
-              });
+              _closeCancelled(lobby);
               return Center(child: Text(S.partyCancelledTitle));
             }
 
@@ -121,11 +115,13 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
                 children: [
                   const Icon(Icons.people),
                   const SizedBox(width: 8),
-                  Text(
-                    S.playerCount(lobby.playerCount, lobby.maxPlayers),
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+                  Flexible(
+                    child: Text(
+                      S.playersJoined(lobby.playerCount, lobby.minPlayers),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                    ),
                   ),
                 ],
               ),
@@ -133,32 +129,26 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
 
             const SizedBox(height: 24),
 
-            // Player slots
+            // The host, then everyone invited and their answer
             Expanded(
-              child: ListView.builder(
-                itemCount: lobby.maxPlayers,
-                itemBuilder: (context, index) {
-                  if (index < lobby.playerIds.length) {
-                    // Filled slot
-                    final playerId = lobby.playerIds[index];
-                    final playerName =
-                        lobby.playerNames[playerId] ?? 'Player';
-                    final isHost = playerId == lobby.hostId;
-
-                    return _buildPlayerCard(
-                      name: playerName,
-                      status: _PlayerStatus.joined,
-                      isHost: isHost,
-                    );
-                  } else {
-                    // Empty slot - waiting
-                    return _buildPlayerCard(
-                      name: S.waitingForPlayer,
-                      status: _PlayerStatus.waiting,
-                      isHost: false,
-                    );
-                  }
-                },
+              child: ListView(
+                children: [
+                  _buildPlayerCard(
+                    name: lobby.hostDisplayName,
+                    status: PartyInviteStatus.accepted,
+                    isHost: true,
+                  ),
+                  if (lobby.invites.isNotEmpty)
+                    for (final invite in lobby.invites)
+                      _buildPlayerCard(name: invite.name, status: invite.status)
+                  else
+                    // Lobbies created before invitations were tracked
+                    for (final id in lobby.playerIds.where((id) => id != lobby.hostId))
+                      _buildPlayerCard(
+                        name: lobby.playerNames[id] ?? 'Player',
+                        status: PartyInviteStatus.accepted,
+                      ),
+                ],
               ),
             ),
 
@@ -170,17 +160,16 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed:
-                      lobby.playerCount >= 2 && !_isStarting ? _onStart : null,
+                  onPressed: lobby.canStart && !_isStarting ? _onStart : null,
                   child: _isStarting
                       ? const SizedBox(
                           width: 20,
                           height: 20,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : Text(lobby.playerCount >= 2
+                      : Text(lobby.canStart
                           ? S.startGame(lobby.playerCount)
-                          : S.waitingForPlayers),
+                          : S.needPlayersToStart(lobby.minPlayers)),
                 ),
               ),
             ] else ...[
@@ -224,53 +213,93 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
 
   Widget _buildPlayerCard({
     required String name,
-    required _PlayerStatus status,
-    required bool isHost,
+    required PartyInviteStatus status,
+    bool isHost = false,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
+    final hasJoined = status == PartyInviteStatus.accepted;
+    final isOut = !hasJoined && status != PartyInviteStatus.pending;
+
+    final (label, color, Widget trailing) = switch (status) {
+      _ when isHost => (
+          S.host,
+          colorScheme.primary,
+          const Icon(Icons.check_circle, color: Colors.green),
+        ),
+      PartyInviteStatus.accepted => (
+          S.inviteAccepted,
+          Colors.green,
+          const Icon(Icons.check_circle, color: Colors.green),
+        ),
+      PartyInviteStatus.pending => (
+          S.invitePending,
+          Colors.grey,
+          const SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      PartyInviteStatus.declined => (
+          S.inviteDeclined,
+          Colors.red,
+          const Icon(Icons.cancel, color: Colors.red),
+        ),
+      PartyInviteStatus.expired => (
+          S.inviteExpired,
+          Colors.grey,
+          const Icon(Icons.timer_off, color: Colors.grey),
+        ),
+      PartyInviteStatus.left => (
+          S.inviteLeft,
+          Colors.grey,
+          const Icon(Icons.logout, color: Colors.grey),
+        ),
+    };
 
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
         leading: CircleAvatar(
-          backgroundColor: status == _PlayerStatus.joined
-              ? colorScheme.primaryContainer
-              : Colors.grey.shade200,
-          child: status == _PlayerStatus.joined
-              ? Text(
-                  name.isNotEmpty ? name[0].toUpperCase() : '?',
-                  style: TextStyle(
-                    color: colorScheme.onPrimaryContainer,
-                    fontWeight: FontWeight.bold,
-                  ),
-                )
-              : const Icon(Icons.hourglass_empty, color: Colors.grey),
+          backgroundColor:
+              hasJoined ? colorScheme.primaryContainer : Colors.grey.shade200,
+          child: Text(
+            name.isNotEmpty ? name[0].toUpperCase() : '?',
+            style: TextStyle(
+              color: hasJoined ? colorScheme.onPrimaryContainer : Colors.grey,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
         ),
         title: Text(
           name,
           style: TextStyle(
             fontWeight: FontWeight.w500,
-            color: status == _PlayerStatus.waiting ? Colors.grey : null,
+            color: isOut ? Colors.grey : null,
+            decoration: isOut ? TextDecoration.lineThrough : null,
           ),
         ),
-        subtitle: status == _PlayerStatus.waiting
-            ? null
-            : Text(
-                isHost ? S.host : S.joined,
-                style: TextStyle(
-                  color: isHost ? colorScheme.primary : Colors.green,
-                  fontSize: 12,
-                ),
-              ),
-        trailing: status == _PlayerStatus.joined
-            ? const Icon(Icons.check_circle, color: Colors.green)
-            : const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
+        subtitle: Text(label, style: TextStyle(color: color, fontSize: 12)),
+        trailing: trailing,
       ),
     );
+  }
+
+  /// Go back and say why the party ended, once. Not after cancelling it ourselves.
+  void _closeCancelled(Lobby lobby) {
+    if (_isClosing) return;
+    _isClosing = true;
+    final message = lobby.cancelReason == PartyCancelReason.notEnoughPlayers
+        ? S.partyNotEnoughPlayers
+        : widget.isHost
+            ? S.partyCancelled
+            : S.partyCancelledByHost(lobby.hostDisplayName);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      Navigator.of(context).pop();
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+    });
   }
 
   Future<void> _onStart() async {
@@ -293,9 +322,10 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
   }
 
   Future<void> _onLeave() async {
-    if (_isLeaving) return;
+    if (_isLeaving || _isClosing) return;
 
     setState(() => _isLeaving = true);
+    _isClosing = true; // The lobby update this causes must not pop us again
 
     try {
       final partyService = ref.read(partyServiceProvider);
@@ -308,13 +338,11 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(S.errorMsg(e.toString()))),
         );
-        setState(() => _isLeaving = false);
+        setState(() {
+          _isLeaving = false;
+          _isClosing = false;
+        });
       }
     }
   }
-}
-
-enum _PlayerStatus {
-  joined,
-  waiting,
 }

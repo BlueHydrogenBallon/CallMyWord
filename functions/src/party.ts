@@ -11,6 +11,9 @@ import {
   FriendChallenge,
   Friend,
   Lobby,
+  PartyCancelReason,
+  PartyInvite,
+  PartyInviteStatus,
 } from "./types";
 import { createGameFromLobby, getDefaultGameSettings } from "./utils";
 
@@ -18,6 +21,9 @@ const db = getFirestore();
 
 // Party invites expire after 5 minutes (longer than 1v1 challenges)
 const PARTY_INVITE_EXPIRY_SECONDS = 300;
+
+/** A party game needs the host and at least two friends. */
+export const MIN_PARTY_PLAYERS = 3;
 
 // ═══════════════════════════════════════════════════════════════
 // CREATE PARTY LOBBY
@@ -33,8 +39,11 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
     const invitedFriendIds = request.data.invitedFriendIds;
     const dictionary = request.data.dictionary || "english";
 
-    if (!invitedFriendIds || invitedFriendIds.length === 0) {
-      throw new HttpsError("invalid-argument", "Must invite at least one friend");
+    if (!invitedFriendIds || invitedFriendIds.length < MIN_PARTY_PLAYERS - 1) {
+      throw new HttpsError(
+        "invalid-argument",
+        `Must invite at least ${MIN_PARTY_PLAYERS - 1} friends`
+      );
     }
 
     if (invitedFriendIds.length > 3) {
@@ -94,12 +103,20 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
       playerIds: [hostId],
       playerNames: { [hostId]: hostName },
       playerCount: 1,
-      minPlayers: 2,
+      minPlayers: MIN_PARTY_PLAYERS,
       maxPlayers: invitedFriendIds.length + 1, // host + invited friends
       status: "waiting",
       gameId: null,
       isParty: true,
       dictionary,
+      invitedIds: invitedFriendIds,
+      invites: Object.fromEntries(
+        invitedFriendIds.map((id): [string, PartyInvite] => [
+          id,
+          { name: invitedNames[id], status: "pending" },
+        ])
+      ),
+      cancelReason: null,
     };
 
     const batch = db.batch();
@@ -225,6 +242,7 @@ export const joinPartyLobby = onCall<JoinPartyLobbyRequest>(
         playerIds: updatedPlayerIds,
         playerNames: updatedPlayerNames,
         playerCount: updatedPlayerCount,
+        ...(lobby.invites?.[userId] && { [`invites.${userId}.status`]: "accepted" }),
         updatedAt: FieldValue.serverTimestamp(),
       });
 
@@ -276,8 +294,11 @@ export const startPartyGame = onCall<StartPartyGameRequest>(
         throw new HttpsError("failed-precondition", "Lobby is no longer in waiting state");
       }
 
-      if (lobby.playerCount < 2) {
-        throw new HttpsError("failed-precondition", "Need at least 2 players to start");
+      if (lobby.playerCount < MIN_PARTY_PLAYERS) {
+        throw new HttpsError(
+          "failed-precondition",
+          `Need at least ${MIN_PARTY_PLAYERS} players to start`
+        );
       }
 
       // Create the game using existing helper
@@ -345,8 +366,7 @@ export const leavePartyLobby = onCall<LeavePartyLobbyRequest>(
       throw new HttpsError("invalid-argument", "Missing lobbyId");
     }
 
-    const lobbyRef = db.collection("lobbies").doc(lobbyId);
-    const lobbyDoc = await lobbyRef.get();
+    const lobbyDoc = await db.collection("lobbies").doc(lobbyId).get();
 
     if (!lobbyDoc.exists) {
       throw new HttpsError("not-found", "Lobby not found");
@@ -362,56 +382,110 @@ export const leavePartyLobby = onCall<LeavePartyLobbyRequest>(
       throw new HttpsError("failed-precondition", "You are not in this lobby");
     }
 
-    const batch = db.batch();
-
     if (lobby.hostId === userId) {
-      // Host is leaving - cancel the entire lobby
-      batch.update(lobbyRef, {
-        status: "cancelled",
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      // Cancel all pending challenges for this lobby
-      const pendingChallenges = await db
-        .collection("friendChallenges")
-        .where("lobbyId", "==", lobbyId)
-        .where("status", "==", "pending")
-        .get();
-
-      for (const doc of pendingChallenges.docs) {
-        batch.update(doc.ref, { status: "cancelled" });
-      }
+      await cancelParty(lobbyId, "host_cancelled");
     } else {
-      // Non-host is leaving - remove from lobby
-      const updatedPlayerIds = lobby.playerIds.filter((id) => id !== userId);
-      const updatedPlayerNames = { ...lobby.playerNames };
-      delete updatedPlayerNames[userId];
-
-      batch.update(lobbyRef, {
-        playerIds: updatedPlayerIds,
-        playerNames: updatedPlayerNames,
-        playerCount: updatedPlayerIds.length,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      // Update their challenge to declined
-      const userChallenge = await db
-        .collection("friendChallenges")
-        .where("lobbyId", "==", lobbyId)
-        .where("challengedId", "==", userId)
-        .where("status", "==", "accepted")
-        .limit(1)
-        .get();
-
-      if (!userChallenge.empty) {
-        batch.update(userChallenge.docs[0].ref, { status: "declined" });
-      }
+      await updatePartyGuest(lobbyId, userId, "left");
     }
-
-    await batch.commit();
 
     console.log(`User ${userId} left party lobby ${lobbyId} (host: ${lobby.hostId === userId})`);
 
     return { success: true };
   }
 );
+
+// ═══════════════════════════════════════════════════════════════
+// GUESTS ANSWERING OR LEAVING
+// The party goes on without guests who decline, don't answer in time or
+// leave, until it can no longer reach MIN_PARTY_PLAYERS.
+// ═══════════════════════════════════════════════════════════════
+
+/** Cancel a party that is still waiting, and every invite not yet answered. */
+async function cancelParty(lobbyId: string, reason: PartyCancelReason): Promise<void> {
+  await db.runTransaction(async (transaction) => {
+    const lobbyRef = db.collection("lobbies").doc(lobbyId);
+    const lobbyDoc = await transaction.get(lobbyRef);
+    const pending = await transaction.get(
+      db.collection("friendChallenges")
+        .where("lobbyId", "==", lobbyId)
+        .where("status", "==", "pending")
+    );
+    if (!lobbyDoc.exists || (lobbyDoc.data() as Lobby).status !== "waiting") return;
+
+    transaction.update(lobbyRef, {
+      status: "cancelled",
+      cancelReason: reason,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    for (const doc of pending.docs) {
+      transaction.update(doc.ref, { status: "cancelled", cancelReason: reason });
+    }
+  });
+}
+
+/**
+ * Record that a guest declined, did not answer in time, or left after
+ * accepting. Returns false if their invite was not in the expected state.
+ */
+export async function updatePartyGuest(
+  lobbyId: string,
+  playerId: string,
+  status: Extract<PartyInviteStatus, "declined" | "expired" | "left">
+): Promise<boolean> {
+  return db.runTransaction(async (transaction) => {
+    const lobbyRef = db.collection("lobbies").doc(lobbyId);
+    const lobbyDoc = await transaction.get(lobbyRef);
+    const invites = await transaction.get(
+      db.collection("friendChallenges").where("lobbyId", "==", lobbyId)
+    );
+
+    const own = invites.docs.find(
+      (doc) => (doc.data() as FriendChallenge).challengedId === playerId
+    );
+    const expected = status === "left" ? "accepted" : "pending";
+    if (own && (own.data() as FriendChallenge).status !== expected) return false;
+    if (!own && status !== "left") return false;
+    if (own) {
+      transaction.update(own.ref, { status: status === "left" ? "declined" : status });
+    }
+
+    if (!lobbyDoc.exists) return true;
+    const lobby = lobbyDoc.data() as Lobby;
+    if (lobby.status !== "waiting") return true;
+
+    const playerIds =
+      status === "left"
+        ? lobby.playerIds.filter((id) => id !== playerId)
+        : lobby.playerIds;
+    const unanswered = invites.docs.filter(
+      (doc) =>
+        doc.id !== own?.id && (doc.data() as FriendChallenge).status === "pending"
+    );
+    const canStillStart = playerIds.length + unanswered.length >= MIN_PARTY_PLAYERS;
+
+    const playerNames = { ...lobby.playerNames };
+    delete playerNames[playerId];
+    transaction.update(lobbyRef, {
+      ...(status === "left" && {
+        playerIds,
+        playerNames,
+        playerCount: playerIds.length,
+      }),
+      ...(lobby.invites?.[playerId] && { [`invites.${playerId}.status`]: status }),
+      ...(!canStillStart && {
+        status: "cancelled",
+        cancelReason: "not_enough_players",
+      }),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    if (!canStillStart) {
+      for (const doc of unanswered) {
+        transaction.update(doc.ref, {
+          status: "cancelled",
+          cancelReason: "not_enough_players",
+        });
+      }
+    }
+    return true;
+  });
+}

@@ -15,6 +15,46 @@ enum LobbyStatus {
   }
 }
 
+/// A friend's answer to a party invitation
+enum PartyInviteStatus {
+  pending,
+  accepted,
+  declined,
+  expired, // Did not answer in time
+  left; // Accepted, then left before the game started
+
+  static PartyInviteStatus fromString(String? value) =>
+      PartyInviteStatus.values.firstWhere(
+        (e) => e.name == value,
+        orElse: () => PartyInviteStatus.pending,
+      );
+}
+
+/// A friend invited to a party
+class PartyInvite {
+  final String playerId;
+  final String name;
+  final PartyInviteStatus status;
+
+  const PartyInvite({
+    required this.playerId,
+    required this.name,
+    required this.status,
+  });
+}
+
+/// Why a party was cancelled
+enum PartyCancelReason {
+  hostCancelled,
+  notEnoughPlayers;
+
+  static PartyCancelReason? fromString(String? value) => switch (value) {
+        'host_cancelled' => PartyCancelReason.hostCancelled,
+        'not_enough_players' => PartyCancelReason.notEnoughPlayers,
+        _ => null,
+      };
+}
+
 /// Lobby model stored in Firestore /lobbies/{lobbyId}
 class Lobby {
   final String id;
@@ -27,6 +67,9 @@ class Lobby {
   final int maxPlayers;
   final LobbyStatus status;
   final String? gameId;
+  // Party only: everyone invited, in the order they were invited
+  final List<PartyInvite> invites;
+  final PartyCancelReason? cancelReason;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -41,12 +84,15 @@ class Lobby {
     this.maxPlayers = 2,
     this.status = LobbyStatus.waiting,
     this.gameId,
+    this.invites = const [],
+    this.cancelReason,
     required this.createdAt,
     required this.updatedAt,
   });
 
   factory Lobby.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
+    final invites = data['invites'] as Map<String, dynamic>? ?? {};
     return Lobby(
       id: doc.id,
       hostId: data['hostId'] ?? '',
@@ -58,6 +104,16 @@ class Lobby {
       maxPlayers: data['maxPlayers'] ?? 2,
       status: LobbyStatus.fromString(data['status'] ?? 'waiting'),
       gameId: data['gameId'],
+      invites: [
+        for (final id in List<String>.from(data['invitedIds'] ?? []))
+          if (invites[id] case final Map<String, dynamic> invite)
+            PartyInvite(
+              playerId: id,
+              name: invite['name'] as String? ?? 'Player',
+              status: PartyInviteStatus.fromString(invite['status'] as String?),
+            ),
+      ],
+      cancelReason: PartyCancelReason.fromString(data['cancelReason'] as String?),
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
     );
