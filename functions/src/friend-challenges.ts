@@ -13,6 +13,7 @@ import {
   Lobby,
 } from "./types";
 import { createGameFromLobby, getDefaultGameSettings } from "./utils";
+import { updatePartyGuest } from "./party";
 
 const db = getFirestore();
 
@@ -287,6 +288,12 @@ export const declineFriendChallenge = onCall<DeclineFriendChallengeRequest>(
       throw new HttpsError("failed-precondition", `Challenge is already ${challenge.status}`);
     }
 
+    // A party goes on without this player, if it still has enough of them
+    if (challenge.isParty && challenge.lobbyId) {
+      await updatePartyGuest(challenge.lobbyId, userId, "declined");
+      return { success: true };
+    }
+
     const batch = db.batch();
 
     // Update challenge status
@@ -387,6 +394,12 @@ export const cleanupExpiredChallenges = onSchedule("every 1 minutes", async () =
 
   for (const doc of expiredChallenges.docs) {
     const challenge = doc.data() as FriendChallenge;
+
+    // A party goes on without this player, if it still has enough of them
+    if (challenge.isParty && challenge.lobbyId) {
+      await updatePartyGuest(challenge.lobbyId, challenge.challengedId, "expired");
+      continue;
+    }
 
     // Update challenge to expired
     batch.update(doc.ref, { status: "expired" });

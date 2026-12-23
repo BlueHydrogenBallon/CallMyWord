@@ -19,6 +19,8 @@ class _PartySetupScreenState extends ConsumerState<PartySetupScreen> {
   final Set<String> _selectedFriendIds = {};
   bool _isCreating = false;
   static const int _maxInvites = 3;
+  // With the host, the 3 players a party game needs
+  static const int _minInvites = 2;
 
   @override
   Widget build(BuildContext context) {
@@ -34,7 +36,7 @@ class _PartySetupScreenState extends ConsumerState<PartySetupScreen> {
           Padding(
             padding: const EdgeInsets.all(16),
             child: Text(
-              S.selectFriendsToInvite(_maxInvites),
+              S.selectFriendsToInvite(_minInvites, _maxInvites),
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                     color: Colors.grey[600],
                   ),
@@ -225,7 +227,7 @@ class _PartySetupScreenState extends ConsumerState<PartySetupScreen> {
             ),
             const Spacer(),
             ElevatedButton(
-              onPressed: _selectedFriendIds.isNotEmpty && !_isCreating
+              onPressed: _selectedFriendIds.length >= _minInvites && !_isCreating
                   ? _createParty
                   : null,
               child: _isCreating

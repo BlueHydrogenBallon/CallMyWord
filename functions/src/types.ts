@@ -65,9 +65,22 @@ export interface Lobby {
   gameId: string | null;
   isParty?: boolean;
   dictionary?: string;
+  // Party only: everyone invited, in the order they were invited, and their answers
+  invitedIds?: string[];
+  invites?: Record<string, PartyInvite>;
+  cancelReason?: PartyCancelReason | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
+
+export type PartyInviteStatus = "pending" | "accepted" | "declined" | "expired" | "left";
+
+export interface PartyInvite {
+  name: string;
+  status: PartyInviteStatus;
+}
+
+export type PartyCancelReason = "host_cancelled" | "not_enough_players";
 
 // ═══════════════════════════════════════════════════════════════
 // GAME TYPES
@@ -359,6 +372,7 @@ export interface FriendChallenge {
   gameId: string | null;
   lobbyId: string | null;
   isParty?: boolean;
+  cancelReason?: PartyCancelReason | null;
   createdAt: Timestamp;
   expiresAt: Timestamp;
 }

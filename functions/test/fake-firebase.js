@@ -17,6 +17,7 @@ const FieldValue = {
 };
 let docs = {};
 let rtdb = {};
+let nextId = 1;
 
 const clone = (v) => {
   if (v === undefined) throw new Error("Firestore does not accept undefined");
@@ -37,8 +38,10 @@ const applyUpdate = (path, data) => {
 };
 const ref = (path) => ({
   path,
+  id: path.split("/").pop(),
   collection: (name) => collection(`${path}/${name}`),
   get: async () => snapshot(path),
+  set: async (data) => void (docs[path] = clone(data)),
   update: async (data) => applyUpdate(path, data),
 });
 const snapshot = (path) => ({
@@ -48,7 +51,7 @@ const snapshot = (path) => ({
   data: () => (docs[path] ? clone(docs[path]) : undefined),
 });
 const collection = (name, filters = []) => ({
-  doc: (id) => ref(`${name}/${id}`),
+  doc: (id = `auto${nextId++}`) => ref(`${name}/${id}`),
   where: (field, op, value) => collection(name, [...filters, { field, op, value }]),
   limit: () => collection(name, filters),
   get: async () => {
@@ -69,6 +72,14 @@ const collection = (name, filters = []) => ({
 });
 const db = {
   collection,
+  batch: () => {
+    const writes = [];
+    return {
+      set: (r, data) => void writes.push(() => (docs[r.path] = clone(data))),
+      update: (r, data) => void writes.push(() => applyUpdate(r.path, data)),
+      commit: async () => writes.forEach((write) => write()),
+    };
+  },
   runTransaction: (fn) =>
     fn({
       get: (r) => r.get(),
@@ -93,6 +104,10 @@ Module._load = function (request, ...rest) {
 };
 console.log = () => {};
 const actions = require("../lib/game-actions");
+const party = {
+  ...require("../lib/party"),
+  ...require("../lib/friend-challenges"),
+};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -147,10 +162,11 @@ const COMP = { currentWord: "COMP", wordPot: 10 };
 const reset = () => {
   docs = {};
   rtdb = {};
+  nextId = 1;
 };
 
 module.exports = {
-  actions, call, game, inSeconds, letterBy, newGame, onTurn, reset, runOut,
+  actions, party, docs: () => docs, call, game, inSeconds, letterBy, newGame, onTurn, reset, runOut,
   secondsLeft, COMP, G, K, P,
   setLastSeen: (id, value) => void (rtdb[`gamePresence/g1/${id}/lastSeen`] = value),
 };

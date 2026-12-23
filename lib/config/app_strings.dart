@@ -438,9 +438,9 @@ class S {
 
   static String get createParty =>
       kIsGreek ? 'Δημιουργία Ομάδας' : 'Create Party';
-  static String selectFriendsToInvite(int max) => kIsGreek
-      ? 'Επέλεξε έως $max online φίλους'
-      : 'Select up to $max online friends to invite';
+  static String selectFriendsToInvite(int min, int max) => kIsGreek
+      ? 'Επέλεξε $min έως $max online φίλους'
+      : 'Select $min to $max online friends to invite';
   static String get noFriendsAddFirst => kIsGreek
       ? 'Πρόσθεσε πρώτα φίλους για ομαδικό παιχνίδι!'
       : 'Add friends first to create a multiplayer party!';
@@ -455,6 +455,28 @@ class S {
       kIsGreek ? 'Το παιχνίδι ξεκινά...' : 'Game starting...';
   static String get partyCancelled =>
       kIsGreek ? 'Η ομάδα ακυρώθηκε' : 'Party was cancelled';
+  static String challengeCancelledBy(String name) => kIsGreek
+      ? 'Ο/Η $name ακύρωσε την πρόκληση'
+      : '$name cancelled the challenge';
+  static String partyCancelledByHost(String host) => kIsGreek
+      ? 'Ο/Η $host ακύρωσε την ομάδα'
+      : '$host cancelled the party';
+  static String get partyNotEnoughPlayers => kIsGreek
+      ? 'Η ομάδα ακυρώθηκε: δεν δέχτηκαν αρκετοί παίκτες'
+      : 'Party cancelled: not enough players accepted';
+  static String playersJoined(int count, int min) => kIsGreek
+      ? 'Παίκτες: $count (χρειάζονται τουλάχιστον $min)'
+      : 'Players: $count (at least $min needed)';
+  static String get inviteAccepted => kIsGreek ? 'Δέχτηκε' : 'Accepted';
+  static String get invitePending =>
+      kIsGreek ? 'Αναμονή απάντησης...' : 'Waiting for answer...';
+  static String get inviteDeclined => kIsGreek ? 'Αρνήθηκε' : 'Declined';
+  static String get inviteExpired =>
+      kIsGreek ? 'Δεν απάντησε εγκαίρως' : "Didn't answer in time";
+  static String get inviteLeft => kIsGreek ? 'Αποχώρησε' : 'Left';
+  static String needPlayersToStart(int min) => kIsGreek
+      ? 'Χρειάζονται $min παίκτες για έναρξη'
+      : 'Need $min players to start';
   static String get partyCancelledTitle =>
       kIsGreek ? 'Ομάδα ακυρώθηκε' : 'Party cancelled';
   static String playerCount(int count, int max) =>
