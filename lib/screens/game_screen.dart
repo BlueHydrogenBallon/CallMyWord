@@ -956,7 +956,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            // The turn clock, for everyone. Stopped while the player is away.
+            // The turn clock, for everyone. It runs on while the player is away.
             if (game.isInProgress && game.turnDeadline != null) ...[
               const SizedBox(width: 10),
               _ChallengeTimer(
@@ -2425,11 +2425,25 @@ class _GameScreenState extends ConsumerState<GameScreen>
     final gameService = ref.read(gameServiceProvider);
     final gameId = widget.gameId;
 
+    // Leaving on your own turn: no longer to come back than is left on the
+    // clock, which keeps running (buildLeaveUpdate in functions/src/utils/away.ts)
+    final game = _currentGame;
+    final userId = ref.read(currentUserIdProvider);
+    final turnDeadline = game?.turnDeadline;
+    final onTurn = game != null &&
+        userId != null &&
+        game.isInProgress &&
+        game.isPlayerTurn(userId) &&
+        turnDeadline != null;
+    final rejoinSeconds = onTurn
+        ? turnDeadline.difference(DateTime.now()).inSeconds.clamp(0, 30)
+        : 30;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(S.leaveGame),
-        content: Text(S.leaveGameConfirm),
+        content: Text(S.leaveGameConfirm(rejoinSeconds, onTurn: onTurn)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),

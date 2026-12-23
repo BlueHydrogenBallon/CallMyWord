@@ -76,7 +76,7 @@ test("a second timeout on the same turn counts as leaving", async () => {
   assert.deepEqual(scores(), [0, 6]);
   assert.equal(secondsLeft(game().awayPlayers[P].rejoinDeadline), 30);
   assert.equal(game().awayPlayers[P].timedOut, true);
-  assert.equal(game().turnDeadline, null);
+  assert.equal(secondsLeft(game().turnDeadline), 60, "a new turn, already running");
 
   await call("rejoinGame", P);
   assert.equal(secondsLeft(game().turnDeadline), 60);

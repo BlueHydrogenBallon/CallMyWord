@@ -58,11 +58,30 @@ Feature: Leave game
       Then it is Kostas's turn
       And the game waits for Kostas for the 18 seconds left on the countdown
 
+  Rule: Leaving on your own turn does not stop the turn clock
+
     Scenario: The game waits at once when a player leaves on their own turn
       Given a game between Petros and Giannis
-      And it is Petros's turn
+      And it is Petros's turn, with 45 seconds left
       When Petros leaves the game
       Then the game waits for Petros for up to 30 seconds
+      And Petros's turn clock keeps counting down
+
+    Scenario: Less than 30 seconds left on the turn
+      Given a game between Petros and Giannis
+      And it is Petros's turn, with 20 seconds left
+      When Petros leaves the game
+      Then Petros has 20 seconds to come back
+      And the leave confirmation said so
+
+    Scenario: The turn clock runs out while the player is away
+      Given a game between Petros, Giannis and Kostas
+      And it is Petros's turn, with 20 seconds left
+      And Petros has left the game
+      When the 20 seconds run out
+      Then Petros is out of the game
+      And nobody scores a timeout bonus
+      And it is Giannis's turn, with 60 seconds to play
 
   @three-players
   Rule: A player who does not come back is out, and the round carries on
