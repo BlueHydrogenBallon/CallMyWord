@@ -50,6 +50,34 @@ class S {
   static String get close => kIsGreek ? 'Κλείσιμο' : 'Close';
   static String errorMsg(String e) => kIsGreek ? 'Σφάλμα: $e' : 'Error: $e';
 
+  // ─── About Screen ─────────────────────────────────────────────────────────
+
+  static String get wordSources =>
+      kIsGreek ? 'Λέξεις και ορισμοί' : 'Words and definitions';
+  static String get greekWords => kIsGreek ? 'Ελληνικά' : 'Greek';
+  static String get englishWords => kIsGreek ? 'Αγγλικά' : 'English';
+  static String get wiktionaryCredit => kIsGreek
+      ? 'Από τους συντάκτες του Βικιλεξικού, με άδεια CC BY-SA 4.0. '
+          'Οι ορισμοί έχουν συντομευτεί και τροποποιηθεί.'
+      : 'By the contributors of Greek Wiktionary, under CC BY-SA 4.0. '
+          'Definitions have been shortened and edited.';
+  static String get wordNetCredit => kIsGreek
+      ? 'Ορισμοί από το WordNet 3.1, © 2011 Princeton University. '
+          'Λέξεις από τη λίστα ENABLE (κοινό κτήμα).'
+      : 'Definitions from WordNet 3.1, © 2011 Princeton University. '
+          'Words from the ENABLE list (public domain).';
+  static String get wordFilterCredit => kIsGreek
+      ? 'Φίλτρο ακατάλληλων λέξεων βασισμένο στη λίστα LDNOOBW, '
+          'με άδεια CC BY 4.0, τροποποιημένη.'
+      : 'Offensive-word filter based on the LDNOOBW list, '
+          'under CC BY 4.0, modified.';
+  static String get licenseCcBySa =>
+      kIsGreek ? 'Άδεια CC BY-SA 4.0' : 'CC BY-SA 4.0 licence';
+  static String get licenseCcBy =>
+      kIsGreek ? 'Άδεια CC BY 4.0' : 'CC BY 4.0 licence';
+  static String get licenses =>
+      kIsGreek ? 'Άδειες λογισμικού και λεξικών' : 'Software and word list licences';
+
   // ─── Home Screen ──────────────────────────────────────────────────────────
 
   static String get appSubtitle =>
@@ -62,6 +90,7 @@ class S {
       kIsGreek ? 'Ομαδικό Παιχνίδι' : 'Multiplayer Party';
   static String get howToPlay =>
       kIsGreek ? 'Πώς να Παίξεις' : 'How to Play';
+  static String get about => kIsGreek ? 'Σχετικά' : 'About';
   static String get gotIt => kIsGreek ? 'Το κατάλαβα!' : 'Got it!';
   static String get upgradeAccount =>
       kIsGreek ? 'Αναβάθμιση Λογαριασμού' : 'Upgrade Account';
