@@ -6,22 +6,6 @@
 import { ENGLISH_WORDS } from "./words";
 import { GREEK_WORDS } from "./words_greek";
 
-// Build English prefix set for quick prefix validation
-const VALID_PREFIXES = new Set<string>();
-for (const word of ENGLISH_WORDS) {
-  for (let i = 1; i <= word.length; i++) {
-    VALID_PREFIXES.add(word.substring(0, i));
-  }
-}
-
-// Build Greek prefix set (words are stored uppercase)
-const GREEK_VALID_PREFIXES = new Set<string>();
-for (const word of GREEK_WORDS) {
-  for (let i = 1; i <= word.length; i++) {
-    GREEK_VALID_PREFIXES.add(word.substring(0, i));
-  }
-}
-
 /**
  * Check if a word exists in the English dictionary
  */
@@ -34,30 +18,6 @@ export function isValidWord(word: string): boolean {
  */
 export function isValidGreekWord(word: string): boolean {
   return GREEK_WORDS.has(word.toUpperCase());
-}
-
-/**
- * Check if a prefix could lead to a valid word
- */
-export function isValidPrefix(prefix: string): boolean {
-  return VALID_PREFIXES.has(prefix.toLowerCase());
-}
-
-/**
- * Get words that start with a given prefix
- */
-export function getWordsWithPrefix(prefix: string, limit = 10): string[] {
-  const p = prefix.toLowerCase();
-  const matches: string[] = [];
-
-  for (const word of ENGLISH_WORDS) {
-    if (word.startsWith(p) && word.length > p.length) {
-      matches.push(word);
-      if (matches.length >= limit) break;
-    }
-  }
-
-  return matches;
 }
 
 /**
