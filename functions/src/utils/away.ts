@@ -1,12 +1,19 @@
 import { Timestamp } from "firebase-admin/firestore";
 import { AwayPlayer, Game, Player } from "../types";
-import { calculateTurnDeadline, getNextPlayerIndex } from "./game-helpers";
+import { calculateTurnDeadline } from "./game-helpers";
 
 /**
- * How long a player who left has to come back. Less if they left on their own
- * turn with less than this on the turn clock.
+ * How long a player can be away in total, over the whole game. Leaving, losing
+ * contact and running out of time all use it up. Matches kRejoinAllowance in
+ * game.dart.
  */
-export const REJOIN_WINDOW_MS = 30 * 1000;
+export const REJOIN_ALLOWANCE_MS = 30 * 1000;
+
+/**
+ * Losing a turn uses up at least this much of it, so that coming back at once
+ * is not a way to stall the game, or to dodge a turn, for free.
+ */
+export const MIN_LOST_TURN_COST_MS = 10 * 1000;
 
 /**
  * How long without a heartbeat before a player counts as having left. Matches
@@ -39,6 +46,11 @@ export function getRemainingPlayerIds(game: Game): string[] {
   return game.playerIds.filter((id) => !game.players[id].isEliminated);
 }
 
+/** What is left of a player's time to come back. */
+export function getRejoinMsLeft(game: Game, playerId: string): number {
+  return game.rejoinMsLeft?.[playerId] ?? REJOIN_ALLOWANCE_MS;
+}
+
 /** Awards no win to players who are out, whatever their score. */
 export function withoutEliminated(
   players: Record<string, Player>
@@ -48,29 +60,64 @@ export function withoutEliminated(
   );
 }
 
+/** Whether the game waits for a player to come back and take their turn. */
+export function isWaiting(game: Game): boolean {
+  return (
+    game.status === "in_progress" &&
+    !game.turnDeadline &&
+    isAway(game, game.playerIds[game.currentPlayerIndex])
+  );
+}
+
+/** Whoever played last before the game had to wait. They don't play twice. */
+export function getPlayerBeforeWait(game: Game): string | undefined {
+  return isWaiting(game) && game.lastAction?.type === "add_letter"
+    ? game.lastAction.playerId
+    : undefined;
+}
+
 /**
- * Give the turn to the player at `index`, or to the next one still in the game.
- * The turn clock does not run while that player is away.
+ * Give the turn to the player at `index`, or to the next one who is there:
+ * players who are away lose their turn. If that leaves only `justPlayed`, the
+ * game waits for the next player who is away, with the turn clock stopped.
  */
 export function turnFields(
   game: Game,
   index: number,
-  { newRound = false } = {}
-): {
-  currentPlayerIndex: number;
-  turnDeadline: Timestamp | null;
-  turnTimeouts: number;
-} {
-  const currentPlayerIndex = game.players[game.playerIds[index]].isEliminated
-    ? getNextPlayerIndex(game.playerIds, game.players, index)
-    : index;
+  {
+    newRound = false,
+    justPlayed,
+  }: { newRound?: boolean; justPlayed?: string } = {}
+): Pick<Game, "currentPlayerIndex" | "turnDeadline"> &
+  Pick<Partial<Game>, "awayPlayers"> {
+  const candidates = [
+    ...game.playerIds.slice(index),
+    ...game.playerIds.slice(0, index),
+  ].filter((id) => !game.players[id].isEliminated && id !== justPlayed);
+  const present = candidates.find((id) => !isAway(game, id));
 
+  if (!present) {
+    return {
+      currentPlayerIndex: game.playerIds.indexOf(candidates[0]),
+      turnDeadline: null,
+    };
+  }
+
+  const skipped = candidates.slice(0, candidates.indexOf(present));
   return {
-    currentPlayerIndex,
-    turnDeadline: isAway(game, game.playerIds[currentPlayerIndex])
-      ? null
-      : calculateTurnDeadline(game.settings, newRound ? ROUND_RESULT_MS : 0),
-    turnTimeouts: 0,
+    currentPlayerIndex: game.playerIds.indexOf(present),
+    turnDeadline: calculateTurnDeadline(
+      game.settings,
+      newRound ? ROUND_RESULT_MS : 0
+    ),
+    ...(skipped.length > 0 && {
+      awayPlayers: Object.fromEntries(
+        Object.entries(game.awayPlayers ?? {}).map(([id, away]) => [
+          id,
+          skipped.includes(id) ? { ...away, lostTurn: true } : away,
+        ])
+      ),
+    }),
   };
 }
 
@@ -149,34 +196,41 @@ export function resetAwayResponses(
   );
 }
 
-/** Game changes for a player leaving. The others play on. */
+/** Game changes for a player leaving, on their turn or not. The others play on. */
 export function buildLeaveUpdate(
   game: Game,
   playerId: string,
   nowMs: number,
   { timedOut = false } = {}
 ): Partial<Game> {
-  const isOnTurn =
-    game.status === "in_progress" &&
-    game.playerIds[game.currentPlayerIndex] === playerId;
-
   const msLeft = (deadline: Timestamp | null) =>
     deadline ? Math.max(0, deadline.toMillis() - nowMs) : null;
 
-  // The turn clock keeps running, so they can't have longer to come back
-  // than is left on it
-  const turnMsLeft = isOnTurn ? msLeft(game.turnDeadline) : null;
-  const rejoinMs = Math.min(REJOIN_WINDOW_MS, turnMsLeft ?? REJOIN_WINDOW_MS);
-
   const away: AwayPlayer = {
-    rejoinDeadline: Timestamp.fromMillis(nowMs + rejoinMs),
+    awaySince: Timestamp.fromMillis(nowMs),
+    rejoinDeadline: Timestamp.fromMillis(
+      nowMs + getRejoinMsLeft(game, playerId)
+    ),
     responseMsLeft: owesResponse(game, playerId)
       ? msLeft(getResponseDeadline(game, playerId))
       : null,
     timedOut,
   };
 
-  return awayFields({ ...game.awayPlayers, [playerId]: away });
+  const update: Partial<Game> = awayFields({
+    ...game.awayPlayers,
+    [playerId]: away,
+  });
+  if (
+    game.status === "in_progress" &&
+    game.playerIds[game.currentPlayerIndex] === playerId
+  ) {
+    Object.assign(
+      update,
+      turnFields({ ...game, ...update }, game.currentPlayerIndex)
+    );
+  }
+  return update;
 }
 
 /** Game changes for a player coming back in time. */
@@ -189,14 +243,28 @@ export function buildRejoinUpdate(
   const update: Partial<Game> = awayFields(others);
   if (!away) return update;
 
-  // On turn: whatever is left on the clock, which ran on while they were away.
-  // A turn that reached them while they were away starts now.
-  if (
-    game.status === "in_progress" &&
-    game.playerIds[game.currentPlayerIndex] === playerId &&
-    !game.turnDeadline
-  ) {
-    update.turnDeadline = calculateTurnDeadline(game.settings);
+  // The time they were away comes off their allowance
+  const allowanceMs = getRejoinMsLeft(game, playerId);
+  const awaySinceMs =
+    away.awaySince?.toMillis() ?? away.rejoinDeadline.toMillis() - allowanceMs;
+  const usedMs = Math.max(
+    nowMs - awaySinceMs,
+    away.timedOut || away.lostTurn ? MIN_LOST_TURN_COST_MS : 0
+  );
+  update.rejoinMsLeft = {
+    ...game.rejoinMsLeft,
+    [playerId]: Math.max(0, allowanceMs - usedMs),
+  };
+
+  // The game waited for someone to come back: it is their turn, even if it
+  // was waiting for another player
+  if (isWaiting(game)) {
+    Object.assign(
+      update,
+      turnFields({ ...game, ...update }, game.currentPlayerIndex, {
+        justPlayed: getPlayerBeforeWait(game),
+      })
+    );
   }
 
   // Still has to respond: the time they had, or all of it if it started without them.

@@ -7,8 +7,10 @@ import '../config/app_strings.dart';
 import '../models/game.dart' show secondsUntil;
 import '../models/player.dart';
 
-/// Displays a player's score and status - compact version for small screens
+/// A player's name and score, in front of a bar that fills up to the target score
 class PlayerScoreCard extends StatelessWidget {
+  static const double height = 34;
+
   final Player? player;
   final String label;
   final bool isCurrentTurn;
@@ -68,7 +70,7 @@ class PlayerScoreCard extends StatelessWidget {
                       S.playerIsOut(label),
                       style: _overlayStyle,
                       textAlign: TextAlign.center,
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   )
@@ -82,83 +84,67 @@ class PlayerScoreCard extends StatelessWidget {
   Widget _buildCard(BuildContext context) {
     final score = player?.score ?? 0;
     final progress = (score / targetScore).clamp(0.0, 1.0);
-    final colorScheme = Theme.of(context).colorScheme;
 
-    final progressColor = accentColor.shade400;
+    // Dark in dark mode too: the bar behind it is always light
+    const textStyle = TextStyle(
+      fontSize: 15,
+      fontWeight: FontWeight.bold,
+      color: Colors.black87,
+      height: 1.2,
+    );
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      height: height,
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: isCurrentTurn
-            ? accentColor.shade50
-            : colorScheme.surfaceContainerHighest,
+        color: accentColor.shade100,
         borderRadius: BorderRadius.circular(10),
-        border: isCurrentTurn
-            ? Border.all(color: accentColor.shade400, width: 2)
-            : null,
       ),
-      child: Row(
+      // In front, so the fill does not cover it
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isCurrentTurn ? accentColor.shade800 : Colors.transparent,
+          width: 2,
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          // Turn indicator dot
-          if (isCurrentTurn)
-            Container(
-              width: 6,
-              height: 6,
-              margin: const EdgeInsets.only(right: 6),
-              decoration: BoxDecoration(
-                color: accentColor.shade500,
-                shape: BoxShape.circle,
-              ),
-            ),
-          // Player name
-          Expanded(
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.bold,
-                color: colorScheme.onSurface,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
+          // Points so far, filling up from the left
+          AnimatedFractionallySizedBox(
+            duration: const Duration(milliseconds: 500),
+            curve: Curves.easeOut,
+            alignment: Alignment.centerLeft,
+            widthFactor: progress,
+            heightFactor: 1,
+            child: ColoredBox(color: accentColor.shade400),
           ),
-          const SizedBox(width: 8),
-          // Circular progress with score inside
-          SizedBox(
-            width: 52,
-            height: 52,
-            child: Stack(
-              alignment: Alignment.center,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
               children: [
-                SizedBox.expand(
-                  child: CircularProgressIndicator(
-                    value: progress,
-                    strokeWidth: 4,
-                    backgroundColor: Colors.grey.shade600,
-                    valueColor: AlwaysStoppedAnimation<Color>(progressColor),
+                // Turn indicator dot
+                if (isCurrentTurn)
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: accentColor.shade900,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: textStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '$score',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        height: 1,
-                      ),
-                    ),
-                    Text(
-                      '/$targetScore',
-                      style: TextStyle(
-                        fontSize: 16,
-                        color: Colors.grey[500],
-                        height: 1,
-                      ),
-                    ),
-                  ],
-                ),
+                const SizedBox(width: 8),
+                Text('$score/$targetScore', style: textStyle),
               ],
             ),
           ),
@@ -209,24 +195,24 @@ class _WaitingForPlayerState extends State<_WaitingForPlayer> {
     return Row(
       children: [
         Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Text(
-                S.waitingForAwayPlayer,
-                style: _overlayStyle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              Text(
-                widget.name,
-                style: _overlayStyle.copyWith(
-                  fontSize: 11,
-                  fontWeight: FontWeight.normal,
+              Flexible(
+                child: Text(
+                  S.waitingForAwayPlayer,
+                  style: _overlayStyle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  widget.name,
+                  style: _overlayStyle.copyWith(fontWeight: FontWeight.normal),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),
@@ -234,7 +220,7 @@ class _WaitingForPlayerState extends State<_WaitingForPlayer> {
         const SizedBox(width: 6),
         Text(
           '${secondsUntil(widget.deadline)}',
-          style: _overlayStyle.copyWith(fontSize: 26),
+          style: _overlayStyle.copyWith(fontSize: 18),
         ),
       ],
     );

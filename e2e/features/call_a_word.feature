@@ -1,10 +1,11 @@
 # @three-players = needs three players; turn order is Petros, Giannis, Kostas
-# Points used here: COMP 10, COMPARE 13, COMPUTER 14, COMPLICATED 20.
+# Points used here: COMP 10, COMPARE 13, COMPETE 13, COMPUTER 14, COMPLICATED 20.
 # COMPARY and COMPARIST are not in the dictionary.
 
 Feature: Call a word
   On their turn, a player can call the complete word they have in mind.
-  Each opponent accepts it, challenges it, or continues with a longer word.
+  Each opponent accepts it, challenges it, or continues the fragment
+  with another word.
 
   Rule: A word can be called on your turn, once the fragment has 4 letters
 
@@ -94,7 +95,7 @@ Feature: Call a word
       Then Petros scores 13 points
       And Giannis starts the next round
 
-  Rule: Continuing with a longer valid word beats the caller
+  Rule: Continuing the fragment with another valid word beats the caller
 
     Scenario: The opponent continues with a valid word
       Given a game between Petros and Giannis
@@ -103,6 +104,19 @@ Feature: Call a word
       When Giannis continues with "COMPUTER"
       Then Giannis scores 14 points
       And Petros starts the next round
+
+    Scenario Outline: The continuation does not have to be longer than the called word
+      Given a game between Petros and Giannis
+      And the fragment is "COMP"
+      And Petros has called the word "<called>"
+      When Giannis continues with "<word>"
+      Then Giannis scores <points> points
+      And Petros starts the next round
+
+      Examples:
+        | called   | word    | points |
+        | COMPARE  | COMPETE | 13     |
+        | COMPUTER | COMPARE | 13     |
 
     Scenario: The opponent continues with an invalid word
       Given a game between Petros and Giannis
@@ -120,18 +134,19 @@ Feature: Call a word
       Then nobody scores
       And Giannis starts the next round
 
-    Scenario Outline: The continuation must be longer than the called word
+    Scenario Outline: The continuation must be another word that extends the fragment
       Given a game between Petros and Giannis
       And the fragment is "COMP"
       And Petros has called the word "COMPARE"
       When Giannis tries to continue with "<word>"
-      Then the continuation is rejected because it is not longer than "COMPARE"
+      Then the continuation is rejected because it <reason>
       And Giannis can respond again in the time that is left
 
       Examples:
-        | word    |
-        | COMPARE |
-        | COMPLEX |
+        | word    | reason                          |
+        | COMPARE | repeats the called word         |
+        | COMP    | is not longer than the fragment |
+        | PLANET  | does not start with "COMP"      |
 
   @three-players
   Rule: With three players, each opponent responds separately

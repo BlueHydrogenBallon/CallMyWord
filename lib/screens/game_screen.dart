@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../config/app_config.dart';
 import '../config/app_strings.dart';
 import '../models/game.dart';
-import '../models/player.dart';
 import '../providers/auth_provider.dart';
 import '../providers/audio_provider.dart';
 import '../providers/game_state_provider.dart';
@@ -18,6 +17,7 @@ import '../services/game_presence_service.dart';
 import '../services/game_service.dart';
 import '../widgets/game_keyboard.dart';
 import '../widgets/player_score_card.dart';
+import '../widgets/turn_timer_bar.dart';
 import '../widgets/challenge_dialog.dart';
 import 'game_over_screen.dart';
 
@@ -64,6 +64,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
   DateTime? _lastClockCheck;
   bool _isRejoining = false;
   bool _hasLeft = false;
+
+  /// Set while the clock ticks for the end of this player's turn. Kept here
+  /// because dispose() can't use ref.
+  SoundEffectsService? _tickingTurnClock;
 
   // Turn timeout
   DateTime? _lastTimeoutShown;
@@ -149,7 +153,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
     }
     _awayTicker = Timer.periodic(
       const Duration(seconds: 1),
-      (_) => _checkClocks(),
+      (_) {
+        _updateTurnClock();
+        _checkClocks();
+      },
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _isInActiveGame.state = true;
@@ -168,6 +175,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     _gameSubscription?.cancel();
     _potCountdownTimer?.cancel();
     _awayTicker?.cancel();
+    _tickingTurnClock?.stopClockSound();
     _heartbeat?.dispose(gameOver: _currentGame?.isGameOver ?? false);
     _potConfettiController.dispose();
     _flyController.dispose();
@@ -202,12 +210,13 @@ class _GameScreenState extends ConsumerState<GameScreen>
       case AppLifecycleState.detached:
         // The others notice the silence, and the server marks us as away
         _heartbeat?.pause();
+        _updateTurnClock();
         break;
     }
   }
 
   /// Someone looking at the game is back in it: rejoin without asking. After
-  /// two timeouts the app may just be lying open, so the player must confirm.
+  /// a timeout the app may just be lying open, so the player must confirm.
   Future<void> _rejoinIfAway({bool confirmed = false}) async {
     final userId = ref.read(currentUserIdProvider);
     final game = _currentGame;
@@ -215,12 +224,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     if (game.isGameOver || game.isOut(userId) || !game.isAway(userId)) return;
     if (!confirmed && game.timedOutPlayers.contains(userId)) return;
 
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    if (lifecycle != null &&
-        lifecycle != AppLifecycleState.resumed &&
-        lifecycle != AppLifecycleState.inactive) {
-      return;
-    }
+    if (!_isAppVisible) return;
 
     _isRejoining = true;
     try {
@@ -230,6 +234,41 @@ class _GameScreenState extends ConsumerState<GameScreen>
       debugPrint('Rejoin failed: $e');
     } finally {
       _isRejoining = false;
+    }
+  }
+
+  bool get _isAppVisible {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
+  }
+
+  /// Tick for the last seconds of this player's own turn. Only acts on changes,
+  /// so it does not stop the clock of a challenge or word call.
+  void _updateTurnClock() {
+    final userId = ref.read(currentUserIdProvider);
+    final game = _currentGame;
+    final deadline = game?.turnDeadline;
+    final secondsLeft = deadline == null ? 0 : secondsUntil(deadline);
+    final shouldTick = !_hasLeft &&
+        userId != null &&
+        game != null &&
+        game.isInProgress &&
+        game.isPlayerTurn(userId) &&
+        !game.isAway(userId) &&
+        secondsLeft > 0 &&
+        secondsLeft <= TurnTimerBar.urgentSeconds &&
+        _isAppVisible &&
+        !ref.read(soundEffectsMutedProvider);
+
+    if (shouldTick && _tickingTurnClock == null) {
+      final sounds = ref.read(soundEffectsProvider);
+      _tickingTurnClock = sounds;
+      sounds.startClockSound();
+    } else if (!shouldTick && _tickingTurnClock != null) {
+      _tickingTurnClock!.stopClockSound();
+      _tickingTurnClock = null;
     }
   }
 
@@ -295,10 +334,13 @@ class _GameScreenState extends ConsumerState<GameScreen>
     _lastTimeoutShown = timeout?.timestamp;
     if (!isNew || timeout == null) return;
 
+    // They may have been typing a word to call
+    if (timeout.playerId == userId && _showCallWordInput) _cancelCallWord();
+
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(timeout.playerId == userId
-          ? S.turnTimedOutYou(timeout.pointsAwarded)
-          : S.turnTimedOut(timeout.playerName, timeout.pointsAwarded)),
+          ? S.turnTimedOutYou
+          : S.turnTimedOut(timeout.playerName)),
     ));
   }
 
@@ -331,6 +373,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
         setState(() {
           _currentGame = game;
         });
+        _updateTurnClock();
 
         if (game.isGameOver) {
           _navigateToGameOver(game);
@@ -721,11 +764,19 @@ class _GameScreenState extends ConsumerState<GameScreen>
       return;
     }
 
-    // Validate: must be longer than the called word
-    final calledWord = game.pendingWordCall!.calledWord;
-    if (word.length <= calledWord.length) {
+    // Validate: must add at least one letter to the fragment
+    if (word.length <= fragment.length) {
       setState(() {
-        _wordCallError = S.wordMustBeLongerThan(calledWord);
+        _wordCallError = S.wordMustBeLongerThan(fragment);
+      });
+      return;
+    }
+
+    // Validate: must not repeat the called word
+    final calledWord = game.pendingWordCall!.calledWord;
+    if (word == calledWord) {
+      setState(() {
+        _wordCallError = S.wordMustDifferFrom(calledWord);
       });
       return;
     }
@@ -935,8 +986,6 @@ class _GameScreenState extends ConsumerState<GameScreen>
       );
     }
 
-    final myPlayer = userId != null ? game.getPlayer(userId) : null;
-    final otherPlayers = userId != null ? game.getOtherPlayers(userId) : <MapEntry<String, Player>>[];
     final isMyTurn = userId != null && game.isPlayerTurn(userId);
     final isChallenged = userId != null && game.isChallengedPlayer(userId);
     final isChallenger = userId != null && game.isChallenger(userId);
@@ -947,25 +996,17 @@ class _GameScreenState extends ConsumerState<GameScreen>
     return Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                S.turnNumber(game.wordTurnNumber),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            // The turn clock, for everyone. It runs on while the player is away.
-            if (game.isInProgress && game.turnDeadline != null) ...[
-              const SizedBox(width: 10),
-              _ChallengeTimer(
-                key: ValueKey(game.turnDeadline),
-                deadline: game.turnDeadline!,
-                maxSeconds: game.settings.turnTimeoutSeconds,
-              ),
-            ],
-          ],
+        title: Text(
+          S.turnNumber(game.wordTurnNumber),
+          overflow: TextOverflow.ellipsis,
+        ),
+        // The turn clock, for everyone
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(TurnTimerBar.height),
+          child: TurnTimerBar(
+            deadline: game.isInProgress ? game.turnDeadline : null,
+            totalSeconds: game.settings.turnTimeoutSeconds ?? 60,
+          ),
         ),
         toolbarHeight: 44,
         automaticallyImplyLeading: false,
@@ -976,7 +1017,10 @@ class _GameScreenState extends ConsumerState<GameScreen>
               isSfxMuted ? Icons.volume_off : Icons.volume_up,
               size: 20,
             ),
-            onPressed: () => ref.read(soundEffectsProvider).toggleMute(),
+            onPressed: () {
+              ref.read(soundEffectsProvider).toggleMute();
+              _updateTurnClock();
+            },
             tooltip: isSfxMuted ? S.unmuteSound : S.muteSound,
           ),
           // Music toggle
@@ -999,48 +1043,28 @@ class _GameScreenState extends ConsumerState<GameScreen>
           SafeArea(
             child: Column(
               children: [
-                // Top: Score cards (dynamic for 2-4 players)
+                // Top: a score bar for each player, in the order they play
                 Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final cardWidth = (constraints.maxWidth - 8) / 2 - 4;
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+                  child: Column(
+                    spacing: 4,
                     children: [
-                      // "You" card
-                      SizedBox(
-                        width: cardWidth,
-                        child: PlayerScoreCard(
-                          player: myPlayer,
-                          label: myPlayer?.displayName.isNotEmpty == true
-                              ? myPlayer!.displayName
-                              : S.you,
-                          isCurrentTurn: isMyTurn,
+                      for (final id in game.playerIds)
+                        PlayerScoreCard(
+                          key: ValueKey(id),
+                          player: game.getPlayer(id),
+                          label: _playerLabel(game, id, userId),
+                          isCurrentTurn:
+                              game.isInProgress && game.isPlayerTurn(id),
                           targetScore: game.settings.targetScore,
-                          accentColor: Colors.green,
-                        ),
-                      ),
-                      // Other players
-                      for (final entry in otherPlayers)
-                        SizedBox(
-                          width: cardWidth,
-                          child: PlayerScoreCard(
-                            player: entry.value,
-                            label: entry.value.displayName,
-                            isCurrentTurn: game.isInProgress &&
-                                game.playerIds[game.currentPlayerIndex] == entry.key,
-                            targetScore: game.settings.targetScore,
-                            accentColor: Colors.lightBlue,
-                            rejoinDeadline: game.awayPlayers[entry.key],
-                          ),
+                          accentColor:
+                              id == userId ? Colors.green : Colors.lightBlue,
+                          rejoinDeadline:
+                              id == userId ? null : game.awayPlayers[id],
                         ),
                     ],
-                  );
-                },
-              ),
-            ),
+                  ),
+                ),
 
             // Middle: Word display, pot, history (flexible, scrollable)
             Expanded(
@@ -1165,8 +1189,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            _buildTurnIndicator(game, isMyTurn),
-                            if (isMyTurn && game.canChallenge && !_isSubmitting) ...[
+                            _buildTurnIndicator(isMyTurn),
+                            if (isMyTurn && game.canChallenge(userId) && !_isSubmitting) ...[
                               const SizedBox(width: 8),
                               SizedBox(
                                 height: 32,
@@ -1242,12 +1266,17 @@ class _GameScreenState extends ConsumerState<GameScreen>
           // Pot result overlay
           if (_showPotOverlay) _buildPotResultOverlay(),
 
-          // Ran out of time twice: ask before rejoining
+          // Ran out of time: ask before rejoining
           if (userId != null && game.timedOutPlayers.contains(userId))
             _buildStillThereOverlay(game.awayPlayers[userId]!),
         ],
       ),
     );
+  }
+
+  String _playerLabel(Game game, String id, String? userId) {
+    final name = game.getPlayer(id)?.displayName ?? '';
+    return name.isEmpty && id == userId ? S.you : name;
   }
 
   Widget _buildStillThereOverlay(DateTime deadline) {
@@ -1860,7 +1889,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     );
   }
 
-  Widget _buildTurnIndicator(Game game, bool isMyTurn) {
+  Widget _buildTurnIndicator(bool isMyTurn) {
     final color = isMyTurn ? Colors.green : Colors.lightBlue;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -2275,7 +2304,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          S.enterLongerWordStartingWith(
+          S.enterOtherWordStartingWith(
               wordCall.wordFragment, wordCall.calledWord),
           style: TextStyle(
             fontSize: 12,
@@ -2425,19 +2454,15 @@ class _GameScreenState extends ConsumerState<GameScreen>
     final gameService = ref.read(gameServiceProvider);
     final gameId = widget.gameId;
 
-    // Leaving on your own turn: no longer to come back than is left on the
-    // clock, which keeps running (buildLeaveUpdate in functions/src/utils/away.ts)
     final game = _currentGame;
     final userId = ref.read(currentUserIdProvider);
-    final turnDeadline = game?.turnDeadline;
     final onTurn = game != null &&
         userId != null &&
         game.isInProgress &&
-        game.isPlayerTurn(userId) &&
-        turnDeadline != null;
-    final rejoinSeconds = onTurn
-        ? turnDeadline.difference(DateTime.now()).inSeconds.clamp(0, 30)
-        : 30;
+        game.isPlayerTurn(userId);
+    final rejoinSeconds = userId != null
+        ? game?.rejoinSecondsLeft(userId) ?? kRejoinAllowance.inSeconds
+        : kRejoinAllowance.inSeconds;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2460,6 +2485,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
     if (confirmed == true && mounted) {
       _hasLeft = true;
+      _updateTurnClock();
       _heartbeat?.pause();
       Navigator.of(context).popUntil((route) => route.isFirst);
       // Fire-and-forget abandon — gameService is a captured local, no ref needed
@@ -2473,14 +2499,10 @@ class _ChallengeTimer extends StatefulWidget {
   final DateTime deadline;
   final VoidCallback? onExpired;
 
-  /// Shows no more than this, while a turn has not started counting yet.
-  final int? maxSeconds;
-
   const _ChallengeTimer({
     super.key,
     required this.deadline,
     this.onExpired,
-    this.maxSeconds,
   });
 
   @override
@@ -2510,7 +2532,7 @@ class _ChallengeTimerState extends State<_ChallengeTimer> {
   void _updateRemaining() {
     final remaining = widget.deadline.difference(DateTime.now()).inSeconds;
     setState(() {
-      _secondsRemaining = remaining.clamp(0, widget.maxSeconds ?? remaining.abs());
+      _secondsRemaining = remaining < 0 ? 0 : remaining;
     });
     // Fire the callback 2 seconds early to give the HTTP request time
     // to reach the server before the deadline passes.

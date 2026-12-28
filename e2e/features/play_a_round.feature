@@ -85,50 +85,65 @@ Feature: Play a round
       Then the game ends
       And Kostas wins, being next in turn order after Giannis
 
-  # Bluff bonus = 30% of the pot, rounded down, with a minimum of 2 points.
-  Rule: Running out of time gives every opponent the bluff bonus
+  Rule: Running out of time costs the player their turn, and nobody scores
 
     Scenario: A player runs out of time against one opponent
       Given a game between Petros and Giannis
       And the fragment is "COMP" with a pot of 10
       And it is Petros's turn
       When Petros's 60 seconds run out
-      Then Giannis scores 3 points
+      Then nobody scores
       And the fragment is still "COMP" with a pot of 10
-      And it is still Petros's turn, with a new 60 seconds
+      And it is Giannis's turn, with 60 seconds to play
+      And Petros is asked "Are you still there?" with a 30 second countdown
+
+    Scenario: The opponent has played and the player is not back
+      Given a game between Petros and Giannis
+      And Petros ran out of time and is not back
+      When Giannis adds a letter
+      Then the game waits for Petros
+      And Petros has 60 seconds to play once they are back
+
+    Scenario: A player can't challenge their own letter
+      Given a game between Petros and Giannis
+      And Giannis added the last letter
+      When Petros runs out of time
+      Then it is Giannis's turn
+      And Giannis can add a letter or call a word, but not challenge
 
     @three-players
-    Scenario: A player runs out of time against two opponents
+    Scenario: The others play on as if the player is not there
       Given a game between Petros, Giannis and Kostas
-      And the fragment is "COMP" with a pot of 10
-      And it is Petros's turn
-      When Petros's 60 seconds run out
-      Then Giannis scores 3 points
-      And Kostas scores 3 points
-      And it is still Petros's turn, with a new 60 seconds
+      And Petros ran out of time and is not back
+      When Giannis and Kostas each add a letter
+      Then it is Giannis's turn, with 60 seconds to play
 
-    Scenario: A player runs out of time before the first letter
-      Given a game between Petros and Giannis
-      And the fragment is empty
-      And it is Petros's turn
-      When Petros's 60 seconds run out
-      Then Giannis scores 2 points
-      And it is still Petros's turn, with a new 60 seconds
+    @three-players
+    Scenario: A player who is back plays on the same word
+      Given a game between Petros, Giannis and Kostas
+      And Petros ran out of time
+      And it is Giannis's turn
+      When Petros chooses "I'm back"
+      Then it is still Giannis's turn, with their turn clock unchanged
+      And Petros plays again after Kostas, on the same word
 
-    Scenario: The bonus for a timeout wins the game
-      Given a game between Petros and Giannis
-      And Giannis has 48 points
-      And the fragment is "COMP" with a pot of 10
-      And it is Petros's turn
-      When Petros's 60 seconds run out
-      Then the game ends
-      And Giannis wins with 51 points
+  Rule: The time to come back is shared over the whole game
 
-    Scenario: A second timeout on the same turn counts as leaving
+    Scenario: The next timeout starts from what is left
       Given a game between Petros and Giannis
-      And the fragment is "COMP" with a pot of 10
-      And Petros has already run out of time once on this turn
-      When Petros's new 60 seconds run out
-      Then Giannis scores another 3 points
-      And Petros is treated as having left the game
-      And Petros has 30 seconds to rejoin
+      And Petros ran out of time and came back after 12 seconds
+      When Petros runs out of time again
+      Then Petros has 18 seconds to come back
+
+    Scenario: Losing a turn costs at least 10 seconds
+      Given a game between Petros and Giannis
+      And Petros ran out of time and came back after 1 second
+      When Petros runs out of time again
+      Then Petros has 20 seconds to come back
+
+    Scenario: No time left to come back
+      Given a game between Petros and Giannis
+      And Petros has used up their 30 seconds
+      When Petros runs out of time again
+      Then Petros is out of the game at once
+      And Giannis wins

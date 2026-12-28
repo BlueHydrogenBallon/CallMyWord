@@ -90,19 +90,22 @@ export type GameStatus = "in_progress" | "challenge_pending" | "word_call_pendin
 
 /** A player who left and can still come back. */
 export interface AwayPlayer {
+  // Missing on players who were already away before this field existed
+  awaySince?: Timestamp;
   rejoinDeadline: Timestamp;
   // Time they had left to respond to a pending challenge or word call
   responseMsLeft: number | null;
-  // Marked as away for running out of time twice, not for leaving. Their app
+  // Marked as away for running out of time, not for leaving. Their app
   // may still be open, so it asks before rejoining.
   timedOut?: boolean;
+  // The turn went past them while they were away
+  lostTurn?: boolean;
 }
 
 /** The latest time a player's turn ran out, for the players' screens. */
 export interface TurnTimeout {
   playerId: string;
   playerName: string;
-  pointsAwarded: number; // To each opponent
   timestamp: Timestamp;
 }
 
@@ -282,8 +285,9 @@ export interface Game {
   awayPlayers?: Record<string, AwayPlayer>;
   // Earliest rejoin deadline, so the scheduler can query for it
   nextAwayDeadline?: Timestamp | null;
-  // How often the clock ran out on the current turn
-  turnTimeouts?: number;
+  // What is left of each player's time to come back, for the whole game.
+  // Missing means all of it.
+  rejoinMsLeft?: Record<string, number>;
   lastTurnTimeout?: TurnTimeout;
   settings: GameSettings;
   createdAt: Timestamp;

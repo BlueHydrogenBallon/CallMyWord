@@ -1,7 +1,7 @@
 # @three-players = needs three players; turn order is Petros, Giannis, Kostas
 
 Feature: Rejoin game
-  A player who left has 30 seconds to come back.
+  A player has 30 seconds to come back, shared by every time they are away in a game.
   The others may have played on in the meantime, so they return to the game as it is now.
 
   Rule: The player is offered a way back
@@ -47,32 +47,25 @@ Feature: Rejoin game
       Then Kostas sees the fragment "COM" and a pot of 7
       And it is still Giannis's turn, with their turn clock unchanged
 
+    Scenario: The game was waiting for the player
+      Given a game between Petros and Giannis
+      And Petros left the game before their turn
+      And the game is now waiting for Petros to take their turn
+      When Petros rejoins in time
+      Then it is Petros's turn, with 60 seconds to play
+
     @three-players
-    Scenario: The turn arrived while the player was away
+    Scenario: The turn went past the player while they were away
       Given a game between Petros, Giannis and Kostas
-      And Kostas left the game before their turn
-      And the game is now waiting for Kostas to take their turn
+      And Kostas left the game and their turn was skipped
       When Kostas rejoins in time
-      Then it is Kostas's turn, with 60 seconds to play
+      Then Kostas plays when the turn next reaches them, on the same word
 
-    # The turn clock kept running while they were away
-    Scenario Outline: A player who left on their own turn gets what is left on the clock
+    Scenario: The countdown starts from what is left of the 30 seconds
       Given a game between Petros and Giannis
-      And Petros left on their own turn with <left> seconds on the turn clock
-      When Petros rejoins <away> seconds later
-      Then Petros has <resumed> seconds to play
-
-      Examples:
-        | left | away | resumed |
-        | 45   | 20   | 25      |
-        | 20   | 15   | 5       |
-
-    # A second timeout on the same turn counts as leaving, with a new turn
-    Scenario: A player who timed out twice comes back
-      Given a game between Petros and Giannis
-      And Petros's turn ran out twice, so Petros is treated as having left
-      When Petros confirms and rejoins 10 seconds later
-      Then Petros has 50 seconds to play
+      And Petros left the game before and came back after 5 seconds
+      When Petros leaves the game again
+      Then Petros has 25 seconds to rejoin
 
     Scenario: A challenged player still has to answer
       Given a game between Petros and Giannis
@@ -101,7 +94,7 @@ Feature: Rejoin game
       When Giannis rejoins in time
       Then Giannis's box looks normal again
       And Kostas's box still shows their countdown
-      And the game carries on until the turn reaches Kostas
+      And the game carries on without Kostas
 
   Rule: The way back closes when the countdown ends or the player declines
 

@@ -14,12 +14,13 @@ const continueWith = (id, continuationWord) =>
   call("respondToWordCall", id, { responseType: "continue", continuationWord });
 
 for (const ids of [[P, G], [P, G, K]]) {
-  test(`${ids.length} players: a continuation must be longer than the call`, async () => {
+  test(`${ids.length} players: a continuation must be another word that extends the fragment`, async () => {
     newGame(ids, COMP);
     await call("callWord", P, { calledWord: "COMPARE" });
-    for (const word of ["COMPARE", "COMPLEX", "compare "]) {
-      await assert.rejects(continueWith(G, word), /longer than "COMPARE"/);
+    for (const word of ["COMPARE", "compare "]) {
+      await assert.rejects(continueWith(G, word), /different from "COMPARE"/);
     }
+    await assert.rejects(continueWith(G, "COMP"), /longer than "COMP"/);
     await assert.rejects(continueWith(G, "PLANETARY"), /start with "COMP"/);
     assert.equal(game().status, "word_call_pending");
     assert.deepEqual(game().pendingWordCall.responderVotes, {});
@@ -31,7 +32,21 @@ for (const ids of [[P, G], [P, G, K]]) {
   });
 }
 
-test("a longer continuation that is not a word still loses", async () => {
+for (const [called, word, points] of [
+  ["COMPARE", "COMPETE", 13], // same length
+  ["COMPUTER", "COMPARE", 13], // shorter
+]) {
+  test(`${word} beats ${called} without being longer`, async () => {
+    newGame([P, G], COMP);
+    await call("callWord", P, { calledWord: called });
+    await continueWith(G, word);
+    assert.equal(game().players[G].score, points);
+    assert.equal(game().players[P].score, 0);
+    assert.equal(onTurn(), P);
+  });
+}
+
+test("a continuation that is not a word still loses", async () => {
   newGame([P, G], COMP);
   await call("callWord", P, { calledWord: "COMPARE" });
   await continueWith(G, "COMPARIST");

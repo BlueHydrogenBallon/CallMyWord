@@ -9,21 +9,21 @@ void main() {
     WidgetTester tester, {
     DateTime? rejoinDeadline,
     bool isEliminated = false,
+    int score = 1,
   }) {
     return tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: Center(
           child: SizedBox(
-            width: 170, // Narrow phone, two boxes per row
+            width: 304, // Narrow phone
             child: PlayerScoreCard(
               player: Player(
                 id: 'k',
                 displayName: 'Kostas',
-                score: 1,
+                score: score,
                 isEliminated: isEliminated,
               ),
               label: 'Kostas',
-              targetScore: 5, // The test font is too wide for longer scores
               rejoinDeadline: rejoinDeadline,
             ),
           ),
@@ -36,6 +36,23 @@ void main() {
     await pumpCard(tester);
     expect(find.byType(ImageFiltered), findsNothing);
     expect(find.text('Waiting for player'), findsNothing);
+  });
+
+  testWidgets('the bar fills up with the score', (tester) async {
+    await pumpCard(tester, score: 25);
+    expect(find.text('Kostas'), findsOneWidget);
+    expect(find.text('25/50'), findsOneWidget);
+    double filled() => tester
+        .getSize(find.descendant(
+          of: find.byType(AnimatedFractionallySizedBox),
+          matching: find.byType(ColoredBox),
+        ))
+        .width;
+    expect(filled(), 152);
+
+    await pumpCard(tester, score: 60);
+    await tester.pumpAndSettle();
+    expect(filled(), 304);
   });
 
   testWidgets('an away player has a blurred box with a countdown',

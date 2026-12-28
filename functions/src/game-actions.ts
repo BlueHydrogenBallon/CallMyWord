@@ -27,14 +27,14 @@ import {
   calculateChallengerWinScore,
   checkForWinner,
   validateClaimedWord,
-  getNextPlayerIndex,
   getPreviousPlayerIndex,
   calculateChallengeDeadline,
-  calculateTurnDeadline,
   HEARTBEAT_TIMEOUT_MS,
   awayFields,
   buildLeaveUpdate,
   buildRejoinUpdate,
+  getPlayerBeforeWait,
+  getRejoinMsLeft,
   getRemainingPlayerIds,
   hasResponseExpired,
   isActiveGame,
@@ -128,12 +128,9 @@ export const submitMove = onCall<SubmitMoveRequest>(async (request) => {
     const letterPoints = getLetterPoints(upperLetter, dictionary);
     const newWordPot = game.wordPot + letterPoints;
 
-    // Get next player
-    const nextPlayerIndex = getNextPlayerIndex(
-      game.playerIds,
-      game.players,
-      game.currentPlayerIndex
-    );
+    const nextTurn = turnFields(game, game.currentPlayerIndex, {
+      justPlayed: playerId,
+    });
 
     // Build last action
     const lastAction: LastAction = {
@@ -171,7 +168,7 @@ export const submitMove = onCall<SubmitMoveRequest>(async (request) => {
     transaction.update(gameRef, {
       currentWord: newWord,
       wordPot: newWordPot,
-      ...turnFields(game, nextPlayerIndex),
+      ...nextTurn,
       turnNumber: game.turnNumber + 1,
       wordTurnNumber: game.wordTurnNumber + 1,
       lastAction,
@@ -183,7 +180,7 @@ export const submitMove = onCall<SubmitMoveRequest>(async (request) => {
       newWord,
       letterPoints,
       wordPot: newWordPot,
-      nextPlayerId: game.playerIds[nextPlayerIndex],
+      nextPlayerId: game.playerIds[nextTurn.currentPlayerIndex],
     };
   });
 
@@ -263,8 +260,8 @@ export const initiateChallenge = onCall<InitiateChallengeRequest>(
       }
 
       // Identify other players (not challenger, not challenged) for voting
-      const otherPlayerIds = game.playerIds.filter(
-        (id) => id !== challengerId && id !== challengedPlayerId && !game.players[id].isEliminated
+      const otherPlayerIds = getRemainingPlayerIds(game).filter(
+        (id) => id !== challengerId && id !== challengedPlayerId
       );
 
       // Create pending challenge
@@ -1185,18 +1182,17 @@ export const callWord = onCall<CallWordRequest>(async (request) => {
       );
     }
 
-    // Get all non-caller players who can respond
-    const allResponderIds = game.playerIds.filter(
-      (id) => id !== callerId && !game.players[id].isEliminated
-    );
+    // Everyone else can respond. Don't wait for players who are away, unless
+    // nobody else is there.
+    const otherIds = getRemainingPlayerIds(game).filter((id) => id !== callerId);
+    const presentIds = otherIds.filter((id) => !isAway(game, id));
+    const allResponderIds = presentIds.length > 0 ? presentIds : otherIds;
 
     // Legacy: first responder for 2-player compat
-    const responderIndex = getNextPlayerIndex(
-      game.playerIds,
-      game.players,
-      game.currentPlayerIndex
-    );
-    const responderId = game.playerIds[responderIndex];
+    const responderId =
+      allResponderIds.find(
+        (id) => game.playerIds.indexOf(id) > game.currentPlayerIndex
+      ) ?? allResponderIds[0];
 
     // Create pending word call
     const pendingWordCall: PendingWordCall = {
@@ -1307,10 +1303,17 @@ export const respondToWordCall = onCall<RespondToWordCallRequest>(
             `Word must start with "${wordCall.wordFragment}"`
           );
         }
-        if (word.length <= wordCall.calledWord.length) {
+        if (word.length <= wordCall.wordFragment.length) {
           throw new HttpsError(
             "invalid-argument",
-            `Word must be longer than "${wordCall.calledWord}"`
+            `Word must be longer than "${wordCall.wordFragment}"`
+          );
+        }
+        // Repeating the called word would take the caller's points for free
+        if (word === wordCall.calledWord) {
+          throw new HttpsError(
+            "invalid-argument",
+            `Word must be different from "${wordCall.calledWord}"`
           );
         }
       }
@@ -2027,9 +2030,9 @@ function finalizeWordCallResponse(
 
 // ═══════════════════════════════════════════════════════════════
 // TURN TIMEOUT
-// When a player's turn runs out, every opponent gets the bluff bonus and the
-// same turn goes on with a new clock. From the second time on the same turn,
-// the player also counts as having left.
+// When a player's turn runs out it passes to the next player, and nobody
+// scores. The player has to confirm that they are still there, and is skipped
+// until they do.
 // ═══════════════════════════════════════════════════════════════
 
 /** Leaves room for a letter that was played in the last moment. */
@@ -2052,66 +2055,43 @@ async function handleTurnTimeout(gameId: string): Promise<boolean> {
     if (game.turnDeadline.toMillis() + TURN_GRACE_MS > Date.now()) return false;
 
     const playerId = game.playerIds[game.currentPlayerIndex];
-    // Their countdown to come back ends with the turn: that takes them out
+    // Only in games from before away players were skipped: their countdown
+    // ends with the turn, and takes them out
     if (isAway(game, playerId)) return false;
-    const playerName = game.players[playerId].displayName;
-    const pointsAwarded = calculateBluffBonus(game.wordPot);
-    const turnTimeouts = (game.turnTimeouts ?? 0) + 1;
-
-    const players = { ...game.players };
-    for (const id of getRemainingPlayerIds(game)) {
-      if (id === playerId) continue;
-      players[id] = { ...players[id], score: players[id].score + pointsAwarded };
-    }
-
     transaction.set(
       gameRef.collection("turns").doc(String(game.turnNumber + 1)),
       {
         turnNumber: game.turnNumber + 1,
         playerId,
-        playerDisplayName: playerName,
+        playerDisplayName: game.players[playerId].displayName,
         actionType: "turn_timeout",
-        pointsAwarded,
         timestamp: FieldValue.serverTimestamp(),
       }
     );
+    const turnNumber = game.turnNumber + 1;
 
-    const winCheck = checkForWinner(
-      withoutEliminated(players),
-      game.settings.targetScore,
-      game.playerIds,
-      playerId
-    );
-    const turnDeadline = winCheck.hasWinner
-      ? null
-      : calculateTurnDeadline(game.settings);
+    if (isEveryoneElseAway(game, playerId)) {
+      transaction.update(gameRef, { turnNumber });
+      markAsAway(transaction, gameRef, game, playerId);
+      return true;
+    }
+    if (getRejoinMsLeft(game, playerId) <= 0) {
+      transaction.update(gameRef, { turnNumber });
+      removePlayer(transaction, gameRef, game, playerId);
+      return true;
+    }
+
     transaction.update(gameRef, {
-      players,
-      turnNumber: game.turnNumber + 1,
-      turnTimeouts,
+      ...buildLeaveUpdate(game, playerId, Date.now(), { timedOut: true }),
+      turnNumber,
       // Not lastAction: that still tells who added the last letter
       lastTurnTimeout: {
         playerId,
-        playerName,
-        pointsAwarded,
+        playerName: game.players[playerId].displayName,
         timestamp: Timestamp.now(),
       },
-      turnDeadline,
-      ...(winCheck.hasWinner && {
-        status: "completed",
-        winnerId: winCheck.winnerId,
-        winnerName: winCheck.winnerName,
-        endReason: "target_score_reached",
-      }),
       updatedAt: FieldValue.serverTimestamp(),
     });
-
-    if (!winCheck.hasWinner && turnTimeouts >= 2) {
-      // The new turn's clock runs while they are away
-      markAsAway(transaction, gameRef, { ...game, turnDeadline }, playerId, {
-        timedOut: true,
-      });
-    }
     return true;
   });
 }
@@ -2147,8 +2127,9 @@ export const checkTurnTimeouts = onSchedule("every 1 minutes", async () => {
 
 // ═══════════════════════════════════════════════════════════════
 // LEAVING AND REJOINING
-// A player who leaves has 30 seconds to come back. The others play on, and
-// only wait if the turn reaches the player who left. After that they are out.
+// A player who leaves has 30 seconds to come back, shared by every time they
+// are away in the game. After that they are out. The others play on without
+// them, and only wait if a player would have to play twice in a row.
 // ═══════════════════════════════════════════════════════════════
 
 const heartbeatRef = (gameId: string, playerId: string) =>
@@ -2252,7 +2233,12 @@ function removePlayer(
     game.status === "in_progress" &&
     game.playerIds[game.currentPlayerIndex] === playerId
   ) {
-    Object.assign(update, turnFields(game, game.currentPlayerIndex));
+    Object.assign(
+      update,
+      turnFields(game, game.currentPlayerIndex, {
+        justPlayed: getPlayerBeforeWait(before),
+      })
+    );
   }
   transaction.update(gameRef, update);
 
@@ -2286,6 +2272,13 @@ function removePlayer(
   }
 }
 
+/** Whether nobody would be left to play without this player. */
+function isEveryoneElseAway(game: Game, playerId: string): boolean {
+  return getRemainingPlayerIds(game).every(
+    (id) => id === playerId || isAway(game, id)
+  );
+}
+
 /**
  * Start a player's countdown to come back. If nobody is left to play, the game
  * ends without a winner instead.
@@ -2294,14 +2287,10 @@ function markAsAway(
   transaction: FirebaseFirestore.Transaction,
   gameRef: FirebaseFirestore.DocumentReference,
   game: Game,
-  playerId: string,
-  options?: { timedOut: boolean }
+  playerId: string
 ): void {
-  const othersAway = getRemainingPlayerIds(game).every(
-    (id) => id === playerId || isAway(game, id)
-  );
   transaction.update(gameRef, {
-    ...(othersAway
+    ...(isEveryoneElseAway(game, playerId)
       ? {
           ...awayFields({}),
           status: "abandoned",
@@ -2312,7 +2301,7 @@ function markAsAway(
           pendingWordCall: null,
           turnDeadline: null,
         }
-      : buildLeaveUpdate(game, playerId, Date.now(), options)),
+      : buildLeaveUpdate(game, playerId, Date.now())),
     updatedAt: FieldValue.serverTimestamp(),
   });
 }
@@ -2353,7 +2342,7 @@ async function removeExpiredPlayers(gameId: string): Promise<void> {
 }
 
 /**
- * Leave a game. The player can rejoin for 30 seconds, unless they pass
+ * Leave a game. The player can rejoin while they have time left, unless they pass
  * `decline` to give up their place at once.
  */
 export const abandonGame = onCall<{ gameId: string; decline?: boolean }>(
@@ -2384,7 +2373,7 @@ export const abandonGame = onCall<{ gameId: string; decline?: boolean }>(
   }
 );
 
-/** Come back to a game within the 30 seconds. */
+/** Come back to a game before the countdown ends. */
 export const rejoinGame = onCall<{ gameId: string }>(async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Must be signed in");

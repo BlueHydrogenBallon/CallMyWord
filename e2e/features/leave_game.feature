@@ -1,8 +1,10 @@
 # @three-players = needs three players; turn order is Petros, Giannis, Kostas
 
 Feature: Leave game
-  When a player leaves, they have 30 seconds to come back.
-  The others play on as normal, and only wait if the turn reaches the player who left.
+  When a player leaves, they have 30 seconds to come back, shared by every time
+  they are away in a game. The scenarios below are about the first time.
+  The others play on as if the player is not there. They only wait if there is nobody
+  else to play the next letter.
   A player who does not come back in time is out. The last player left wins.
 
   Rule: Leaving has to be confirmed
@@ -36,7 +38,7 @@ Feature: Leave game
       And Petros sees a 30 second countdown on Kostas's box
       And Petros can still play their turn
 
-  Rule: The game carries on until the turn reaches the player who left
+  Rule: The game carries on without the player who left
 
     @three-players
     Scenario: The others keep playing
@@ -49,39 +51,51 @@ Feature: Leave game
       And it is Giannis's turn, with 60 seconds to play
 
     @three-players
-    Scenario: The game waits when the turn reaches the player who left
+    Scenario: The turn skips the player who left
       Given a game between Petros, Giannis and Kostas
       And the fragment is "COM"
       And it is Giannis's turn
-      And Kostas left the game 12 seconds ago
+      And Kostas has left the game
       When Giannis adds the letter "P"
-      Then it is Kostas's turn
-      And the game waits for Kostas for the 18 seconds left on the countdown
+      Then it is Petros's turn, with 60 seconds to play
 
-  Rule: Leaving on your own turn does not stop the turn clock
+    Scenario: The game waits when there is nobody else to play
+      Given a game between Petros and Giannis
+      And it is Giannis's turn
+      And Petros left the game 12 seconds ago
+      When Giannis adds a letter
+      Then the game waits for Petros for the 18 seconds left on the countdown
 
-    Scenario: The game waits at once when a player leaves on their own turn
+    @three-players
+    Scenario: The first player back gets the turn
+      Given a game between Petros, Giannis and Kostas
+      And the game is waiting, as Petros and Giannis are both away
+      When Giannis rejoins
+      Then it is Giannis's turn, with 60 seconds to play
+
+    @three-players
+    Scenario: The player who should start the next word is away
+      Given a game between Petros, Giannis and Kostas
+      And Kostas lost the round, but has left the game
+      When the next word starts
+      Then it is Petros's turn
+
+  Rule: Leaving on your own turn passes it on
+
+    Scenario: The next player gets the turn at once
       Given a game between Petros and Giannis
       And it is Petros's turn, with 45 seconds left
       When Petros leaves the game
-      Then the game waits for Petros for up to 30 seconds
-      And Petros's turn clock keeps counting down
+      Then it is Giannis's turn, with 60 seconds to play
+      And Petros has 30 seconds to come back
+      And the leave confirmation said that the turn would be lost
 
-    Scenario: Less than 30 seconds left on the turn
-      Given a game between Petros and Giannis
-      And it is Petros's turn, with 20 seconds left
-      When Petros leaves the game
-      Then Petros has 20 seconds to come back
-      And the leave confirmation said so
-
-    Scenario: The turn clock runs out while the player is away
+    @three-players
+    Scenario: Leaving to skip a turn costs at least 10 seconds
       Given a game between Petros, Giannis and Kostas
-      And it is Petros's turn, with 20 seconds left
-      And Petros has left the game
-      When the 20 seconds run out
-      Then Petros is out of the game
-      And nobody scores a timeout bonus
-      And it is Giannis's turn, with 60 seconds to play
+      And Kostas left the game, and the turn skipped them
+      When Kostas rejoins 1 second after leaving
+      Then Kostas has 20 seconds left for the rest of the game
 
   @three-players
   Rule: A player who does not come back is out, and the round carries on
@@ -100,11 +114,11 @@ Feature: Leave game
     Scenario: The countdown ends while the game is waiting
       Given a game between Petros, Giannis and Kostas
       And the fragment is "COMP" with a pot of 10
-      And the game is waiting for Kostas to take their turn
-      When Kostas's countdown runs out
-      Then Kostas is out of the game
+      And Petros added the last letter, and Giannis and Kostas are both away
+      When Giannis's countdown runs out
+      Then Giannis is out of the game
       And the fragment is still "COMP" with a pot of 10
-      And it is Petros's turn, with 60 seconds to play
+      And the game waits for Kostas
 
   Rule: The last player left wins
 
@@ -167,7 +181,7 @@ Feature: Leave game
       And Kostas has left the game
       When Giannis answers with "COMPUTER"
       Then Giannis scores 14 points
-      And the game waits for Kostas to start the next round
+      And Petros starts the next round, as Kostas is not there
 
     Scenario: A word call carries on when the caller leaves
       Given a game between Petros, Giannis and Kostas

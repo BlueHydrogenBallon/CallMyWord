@@ -90,10 +90,19 @@ class _CallWordResponseDialogState extends State<CallWordResponseDialog> {
       return;
     }
 
-    // Validate: must be longer than the called word (to beat it)
-    if (word.length <= widget.wordCall.calledWord.length) {
+    // Validate: must add at least one letter to the fragment
+    if (word.length <= fragment.length) {
       setState(() {
-        _errorText = 'Word must be longer than "${widget.wordCall.calledWord}"';
+        _errorText = 'Word must be longer than "$fragment"';
+      });
+      return;
+    }
+
+    // Validate: must not repeat the called word
+    if (word == widget.wordCall.calledWord) {
+      setState(() {
+        _errorText =
+            'Word must be different from "${widget.wordCall.calledWord}"';
       });
       return;
     }
@@ -229,7 +238,7 @@ class _CallWordResponseDialogState extends State<CallWordResponseDialog> {
         _buildResponseButton(
           icon: Icons.add_circle_outline,
           label: 'Continue',
-          description: 'Type a longer valid word to win',
+          description: 'Type another valid word to win',
           color: colorScheme.primary,
           onPressed: _isSubmitting ? null : _handleContinue,
         ),
@@ -276,7 +285,7 @@ class _CallWordResponseDialogState extends State<CallWordResponseDialog> {
         ),
         const SizedBox(height: 16),
         const Text(
-          'Enter a longer valid word starting from the fragment:',
+          'Enter another valid word starting from the fragment:',
         ),
         const SizedBox(height: 12),
         TextField(
@@ -299,7 +308,7 @@ class _CallWordResponseDialogState extends State<CallWordResponseDialog> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Must be longer than "$calledWord" to win!',
+          'Must be different from "$calledWord" to win!',
           style: TextStyle(
             fontSize: 12,
             color: colorScheme.onSurfaceVariant,
