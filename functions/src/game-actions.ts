@@ -20,6 +20,7 @@ import {
   ChallengePlayerResult,
 } from "./types";
 import {
+  continuationBeatsCall,
   getLetterPoints,
   calculateBluffBonus,
   calculateWordPot,
@@ -1454,7 +1455,7 @@ function resolveMultiPlayerWordCall(
   let callerTotalEarned = 0;
 
   // First pass: find the best continuation among all "continue" voters
-  // Only the best continuation wins the pot — not all valid continuations
+  // Only the best continuation can win the pot, and only if it beats the call
   let bestContinuationVoterId: string | null = null;
   let bestContinuationPoints = 0;
 
@@ -1478,6 +1479,15 @@ function resolveMultiPlayerWordCall(
       }
     }
   }
+
+  const didContinuationWin =
+    bestContinuationWord !== null &&
+    continuationBeatsCall(
+      bestContinuationWord,
+      wordCall.calledWord,
+      calledWordValid.isValid,
+      game.settings.dictionary
+    );
 
   // Second pass: evaluate each voter and award points
   for (const [voterId, vote] of Object.entries(votes)) {
@@ -1507,8 +1517,8 @@ function resolveMultiPlayerWordCall(
           );
           voterContinuationValid = continuationValid.isValid;
 
-          // Only the best continuation wins the pot
-          if (voterId === bestContinuationVoterId) {
+          // Only the best continuation can win the pot
+          if (didContinuationWin && voterId === bestContinuationVoterId) {
             voterPoints = wordPot + (bestContinuationPoints - wordPot);
             voterWon = true;
           }
@@ -1654,12 +1664,16 @@ function resolveMultiPlayerWordCall(
     continuationWord: bestContinuationWord,
     wasCalledWordValid: calledWordValid.isValid,
     wasContinuationValid: bestContinuationValid || null,
+    didContinuationWin,
     winnerId: overallWinnerId,
     winnerName: overallWinnerName,
     pointsAwarded: overallPointsAwarded,
     timestamp: Timestamp.now(),
     callerName: wordCall.callerName,
-    responderName: wordCall.responderName,
+    // Whose continuation it is
+    responderName: bestContinuationVoterId
+      ? game.players[bestContinuationVoterId].displayName
+      : wordCall.responderName,
     playerResults,
   };
 
@@ -1737,8 +1751,16 @@ async function handleContinueResponse(
   let pointsAwarded = 0;
   let loserId: string;
 
-  if (continuationValid.isValid) {
-    // Responder wins with continuation
+  if (
+    continuationValid.isValid &&
+    continuationBeatsCall(
+      continuationWord,
+      wordCall.calledWord,
+      calledWordValid.isValid,
+      game.settings.dictionary
+    )
+  ) {
+    // Responder wins with a better word, or because the called one is invalid
     winnerId = wordCall.responderId;
     winnerName = wordCall.responderName;
     const wordPot = calculateWordPot(wordCall.wordFragment, game.settings.dictionary);
@@ -1746,7 +1768,7 @@ async function handleContinueResponse(
     pointsAwarded = wordPot + wordBonus;
     loserId = wordCall.callerId;
   } else if (calledWordValid.isValid) {
-    // Caller wins - their word was valid and continuation failed
+    // Caller wins - their word was valid and the continuation did not beat it
     winnerId = wordCall.callerId;
     winnerName = wordCall.callerName;
     const wordPot = calculateWordPot(wordCall.wordFragment, game.settings.dictionary);
@@ -1932,7 +1954,7 @@ function finalizeWordCallResponse(
           wordBonus:
             responseType === "challenge" && !wasCalledWordValid
               ? null
-              : calculateWordPot(wasContinuationValid === true ? (continuationWord ?? wordCall.calledWord) : wordCall.calledWord, game.settings.dictionary) -
+              : calculateWordPot(winnerId === wordCall.responderId ? (continuationWord ?? wordCall.calledWord) : wordCall.calledWord, game.settings.dictionary) -
                 calculateWordPot(wordCall.wordFragment, game.settings.dictionary),
           bluffBonus:
             responseType === "challenge" && !wasCalledWordValid
@@ -1981,6 +2003,8 @@ function finalizeWordCallResponse(
     continuationWord,
     wasCalledWordValid,
     wasContinuationValid,
+    didContinuationWin:
+      responseType === "continue" && winnerId === wordCall.responderId,
     winnerId,
     winnerName,
     pointsAwarded,

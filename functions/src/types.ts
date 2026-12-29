@@ -242,6 +242,8 @@ export interface WordCallHistoryEntry {
   continuationWord: string | null;
   wasCalledWordValid: boolean;
   wasContinuationValid: boolean | null;
+  // A valid continuation still loses to a called word worth as much or more
+  didContinuationWin?: boolean;
   winnerId: string | null;
   winnerName: string | null;
   pointsAwarded: number;

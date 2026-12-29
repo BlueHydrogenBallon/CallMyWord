@@ -95,9 +95,9 @@ Feature: Call a word
       Then Petros scores 13 points
       And Giannis starts the next round
 
-  Rule: Continuing the fragment with another valid word beats the caller
+  Rule: Continuing the fragment beats the caller if the word is worth more points
 
-    Scenario: The opponent continues with a valid word
+    Scenario: The opponent continues with a word worth more points
       Given a game between Petros and Giannis
       And the fragment is "COMP"
       And Petros has called the word "COMPARE"
@@ -105,18 +105,26 @@ Feature: Call a word
       Then Giannis scores 14 points
       And Petros starts the next round
 
-    Scenario Outline: The continuation does not have to be longer than the called word
+    Scenario Outline: The caller wins if the continuation is not worth more points
       Given a game between Petros and Giannis
       And the fragment is "COMP"
       And Petros has called the word "<called>"
       When Giannis continues with "<word>"
-      Then Giannis scores <points> points
-      And Petros starts the next round
+      Then Petros scores <points> points
+      And Giannis starts the next round
 
       Examples:
         | called   | word    | points |
         | COMPARE  | COMPETE | 13     |
-        | COMPUTER | COMPARE | 13     |
+        | COMPUTER | COMPARE | 14     |
+
+    Scenario: Any valid continuation beats an invalid called word
+      Given a game between Petros and Giannis
+      And the fragment is "COMP"
+      And Petros has called the word "COMPARY"
+      When Giannis continues with "COMPARE"
+      Then Giannis scores 13 points
+      And Petros starts the next round
 
     Scenario: The opponent continues with an invalid word
       Given a game between Petros and Giannis
@@ -182,6 +190,17 @@ Feature: Call a word
         | Giannis | 0  |
         | Kostas  | 20 |
       And Giannis starts the next round
+
+    Scenario: No continuation scores if none is worth more than the called word
+      Given a game between Petros, Giannis and Kostas
+      And the fragment is "COMP"
+      And Petros has called the word "COMPUTER"
+      When Giannis accepts
+      And Kostas continues with "COMPARE"
+      Then the points scored are:
+        | Petros  | 14 |
+        | Giannis | 0  |
+        | Kostas  | 0  |
 
     Scenario: Every player who challenges an invalid word scores
       Given a game between Petros, Giannis and Kostas

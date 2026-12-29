@@ -32,19 +32,68 @@ for (const ids of [[P, G], [P, G, K]]) {
   });
 }
 
+const lastCall = () => game().wordCallHistory.at(-1);
+
 for (const [called, word, points] of [
-  ["COMPARE", "COMPETE", 13], // same length
-  ["COMPUTER", "COMPARE", 13], // shorter
+  ["COMPARE", "COMPETE", 13], // a tie goes to the caller
+  ["COMPUTER", "COMPARE", 14],
 ]) {
-  test(`${word} beats ${called} without being longer`, async () => {
+  test(`${word} does not beat ${called}`, async () => {
     newGame([P, G], COMP);
     await call("callWord", P, { calledWord: called });
     await continueWith(G, word);
-    assert.equal(game().players[G].score, points);
-    assert.equal(game().players[P].score, 0);
-    assert.equal(onTurn(), P);
+    assert.equal(game().players[P].score, points);
+    assert.equal(game().players[G].score, 0);
+    assert.equal(onTurn(), G);
+    assert.equal(lastCall().wasContinuationValid, true);
+    assert.equal(lastCall().didContinuationWin, false);
+    assert.equal(game().lastAction.scoringDetails.wordBonus, points - 10);
   });
 }
+
+test("any valid continuation beats an invalid called word", async () => {
+  newGame([P, G], COMP);
+  // Worth more than COMPARE, but not a word
+  await call("callWord", P, { calledWord: "COMPARY" });
+  await continueWith(G, "COMPARE");
+  assert.equal(game().players[G].score, 13);
+  assert.equal(onTurn(), P);
+  assert.equal(lastCall().didContinuationWin, true);
+});
+
+test("in Greek too, the word worth more wins", async () => {
+  for (const [called, word, winner] of [
+    ["ΑΡΙΣΤΟΚΡΑΤΙΚΟΣ", "ΑΡΙΣΤΟΚΡΑΤΙΑ", P],
+    ["ΑΡΙΣΤΟΚΡΑΤΙΑ", "ΑΡΙΣΤΟΚΡΑΤΙΚΟΣ", G],
+  ]) {
+    reset();
+    newGame([P, G], { currentWord: "ΑΡΙΣ", wordPot: 5 });
+    game().settings.dictionary = "greek";
+    await call("callWord", P, { calledWord: called });
+    await continueWith(G, word);
+    assert.equal(game().players[winner].score, 18);
+    assert.equal(game().players[winner === P ? G : P].score, 0);
+  }
+});
+
+test("3 players: no continuation scores unless it beats the called word", async () => {
+  newGame([P, G, K], COMP);
+  await call("callWord", P, { calledWord: "COMPUTER" });
+  await call("respondToWordCall", G, { responseType: "accept" });
+  await continueWith(K, "COMPARE");
+  assert.deepEqual([P, G, K].map((id) => game().players[id].score), [14, 0, 0]);
+  assert.equal(lastCall().didContinuationWin, false);
+  assert.equal(lastCall().responderName, game().players[K].displayName);
+});
+
+test("3 players: the best continuation that beats the called word scores", async () => {
+  newGame([P, G, K], COMP);
+  await call("callWord", P, { calledWord: "COMPARE" });
+  await continueWith(G, "COMPUTER");
+  await continueWith(K, "COMPLICATED");
+  assert.deepEqual([P, G, K].map((id) => game().players[id].score), [6, 0, 20]);
+  assert.equal(lastCall().didContinuationWin, true);
+});
 
 test("a continuation that is not a word still loses", async () => {
   newGame([P, G], COMP);

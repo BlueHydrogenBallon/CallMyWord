@@ -488,7 +488,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
           final didWin = latestEntry.winnerId == userId;
           final hasContinuation = latestEntry.responseType == 'continue' &&
               latestEntry.continuationWord != null;
-          final continuationWon = latestEntry.wasContinuationValid == true;
+          final continuationWon = latestEntry.didContinuationWin;
 
           final String? word;
           final bool wordValid;
@@ -1820,7 +1820,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
     // Add word call history entries
     for (final entry in game.wordCallHistory) {
-      final word = (entry.wasContinuationValid == true && entry.continuationWord != null)
+      final word = (entry.didContinuationWin && entry.continuationWord != null)
           ? entry.continuationWord!
           : entry.calledWord;
       entries.add(_HistoryEntry(
@@ -2341,6 +2341,17 @@ class _GameScreenState extends ConsumerState<GameScreen>
             isDense: true,
           ),
           onSubmitted: (_) => _submitWordCallContinuation(),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          S.mustHaveHigherValueThan(
+            wordCall.calledWord,
+            calculateWordPoints(wordCall.calledWord, _dictionary),
+          ),
+          style: TextStyle(
+            fontSize: 12,
+            color: colorScheme.onSurfaceVariant,
+          ),
         ),
         const SizedBox(height: 8),
         Row(
