@@ -5,7 +5,7 @@ import '../providers/audio_provider.dart';
 
 /// On-screen keyboard for letter input - compact version for small screens
 class GameKeyboard extends ConsumerStatefulWidget {
-  final void Function(String letter, Offset keyCenter) onLetterPressed;
+  final void Function(String letter) onLetterPressed;
   final bool enabled;
   final String language;
   final VoidCallback? onBackspace;
@@ -54,10 +54,6 @@ class GameKeyboard extends ConsumerStatefulWidget {
 }
 
 class _GameKeyboardState extends ConsumerState<GameKeyboard> {
-  /// Persists across rebuilds — set in onTapDown, read in onTap.
-  /// Stored in State so 60fps animation-driven rebuilds don't reset it.
-  Offset _lastKeyCenter = Offset.zero;
-
   List<List<String>> get _rows =>
       widget.language == 'greek'
           ? GameKeyboard._greekRows
@@ -110,20 +106,12 @@ class _GameKeyboardState extends ConsumerState<GameKeyboard> {
             : colorScheme.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(6),
         child: InkWell(
-          onTapDown: widget.enabled
-              ? (details) {
-                  // Store the exact tap position in State.
-                  // No findRenderObject needed — the touch point IS on the key.
-                  _lastKeyCenter = details.globalPosition;
-                }
-              : null,
           onTap: widget.enabled
               ? () {
                   ref
                       .read(soundEffectsProvider)
                       .play(SoundEffect.letterClick);
-                  // _lastKeyCenter is stored in State — never stale.
-                  widget.onLetterPressed(letter, _lastKeyCenter);
+                  widget.onLetterPressed(letter);
                 }
               : null,
           borderRadius: BorderRadius.circular(6),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:confetti/confetti.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
@@ -76,14 +77,11 @@ class _GameScreenState extends ConsumerState<GameScreen>
   bool _hasSeenGame = false;
   late final ConfettiController _potConfettiController;
 
-  // Letter → pot animations
-  final GlobalKey _potKey = GlobalKey();
-  OverlayEntry? _flyOverlayEntry;
-  late final AnimationController _flyController;
-  late final AnimationController _bubbleController;
-  String _bubbleText = '';
-  int? _frozenPot;   // pot value frozen while tile is in flight
-  int? _flyingPts;   // points on the tile in flight
+  // The points of a new letter, shrinking into the pot
+  final LayerLink _potLink = LayerLink();
+  late final AnimationController _pointsController;
+  int? _newPoints; // Null once the pot on the server includes them
+  int _potBeforePoints = 0;
 
   // Track history lengths to detect new entries. Null until the game has
   // loaded, so rejoining doesn't show the result of a round that is over.
@@ -117,26 +115,16 @@ class _GameScreenState extends ConsumerState<GameScreen>
     _isInActiveGame; // Read now: dispose() can't use ref
     WidgetsBinding.instance.addObserver(this);
     _potConfettiController = ConfettiController(duration: const Duration(seconds: 2));
-    _flyController = AnimationController(
+    _pointsController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 900),
-    );
-    _flyController.addListener(() => setState(() {}));
-    _flyController.addStatusListener((status) {
-      if (status == AnimationStatus.completed) {
-        _flyOverlayEntry?.remove();
-        _flyOverlayEntry = null;
+    )..addStatusListener((status) {
+        if (status != AnimationStatus.completed) return;
         setState(() {
-          _frozenPot = null;
-          _flyingPts = null;
+          // Otherwise the server has yet to confirm the letter
+          if (_currentGame?.wordPot != _potBeforePoints) _newPoints = null;
         });
-      }
-    });
-    _bubbleController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    );
-    _bubbleController.addListener(() => setState(() {}));
+      });
     _callWordController.addListener(_rebuild);
     _continuationWordController.addListener(_rebuild);
     if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)) {
@@ -180,10 +168,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     _tickingTurnClock?.stopClockSound();
     _heartbeat?.dispose(gameOver: _currentGame?.isGameOver ?? false);
     _potConfettiController.dispose();
-    _flyController.dispose();
-    _bubbleController.dispose();
-    _flyOverlayEntry?.remove();
-    _flyOverlayEntry = null;
+    _pointsController.dispose();
     _callWordController.removeListener(_rebuild);
     _continuationWordController.removeListener(_rebuild);
     _challengeWordController.dispose();
@@ -372,9 +357,11 @@ class _GameScreenState extends ConsumerState<GameScreen>
           return;
         }
 
+        final previousGame = _currentGame;
         setState(() {
           _currentGame = game;
         });
+        _updatePoints(previousGame, game);
         _updateTurnClock();
 
         if (game.isGameOver) {
@@ -567,6 +554,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       final gameService = ref.read(gameServiceProvider);
       await gameService.submitMove(widget.gameId, letter);
     } catch (e) {
+      _cancelPoints();
       setState(() {
         _error = _parseError(e.toString());
       });
@@ -1091,7 +1079,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              if (game.wordPot > 0) _buildPotDisplay(game),
+                              _buildPotDisplay(game),
                             ],
                           ),
 
@@ -1120,7 +1108,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     if (isChallenged)
                       GameKeyboard(
                         language: game.settings.dictionary,
-                        onLetterPressed: (letter, _) {
+                        onLetterPressed: (letter) {
                           // Append letter to challenge word controller
                           final currentText = _challengeWordController.text;
                           _challengeWordController.text = currentText + letter.toUpperCase();
@@ -1153,7 +1141,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     if (userId != null && game.isWordCallResponder(userId) && _showContinueInput)
                       GameKeyboard(
                         language: game.settings.dictionary,
-                        onLetterPressed: (letter, _) {
+                        onLetterPressed: (letter) {
                           // Append letter to continuation word controller
                           final currentText = _continuationWordController.text;
                           _continuationWordController.text = currentText + letter.toUpperCase();
@@ -1233,7 +1221,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     GameKeyboard(
                       language: game.settings.dictionary,
                       onLetterPressed: _showCallWordInput
-                          ? (letter, _) {
+                          ? (letter) {
                               // Append letter to call word controller
                               final currentText = _callWordController.text;
                               _callWordController.text = currentText + letter.toUpperCase();
@@ -1241,8 +1229,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
                                 TextPosition(offset: _callWordController.text.length),
                               );
                             }
-                          : (letter, keyCenter) {
-                              _triggerLetterAnimation(letter, keyCenter);
+                          : (letter) {
+                              _animateMyLetter(letter);
                               _submitLetter(letter);
                             },
                       onBackspace: _showCallWordInput
@@ -1264,6 +1252,22 @@ class _GameScreenState extends ConsumerState<GameScreen>
           ],
             ),
           ),
+
+          if (_newPoints != null && _pointsController.isAnimating)
+            Positioned(
+              left: 0,
+              top: 0,
+              child: CompositedTransformFollower(
+                link: _potLink,
+                showWhenUnlinked: false,
+                targetAnchor: Alignment.center,
+                followerAnchor: Alignment.center,
+                child: _ShrinkingPoints(
+                  points: _newPoints!,
+                  animation: _pointsController,
+                ),
+              ),
+            ),
 
           // Pot result overlay
           if (_showPotOverlay) _buildPotResultOverlay(),
@@ -1592,182 +1596,92 @@ class _GameScreenState extends ConsumerState<GameScreen>
     );
   }
 
-  // ── Pot display with animated "+X" bubble ──────────────────────────────────
+  // ── Pot, and the points that shrink into it ────────────────────────────────
+
+  static final _potTextStyle = TextStyle(
+    fontSize: 24,
+    fontWeight: FontWeight.bold,
+    color: Colors.amber.shade900,
+  );
 
   Widget _buildPotDisplay(Game game) {
-    final bubbleOpacity = (1.0 - CurvedAnimation(
-      parent: _bubbleController,
-      curve: const Interval(0.33, 1.0, curve: Curves.easeOut),
-    ).value).clamp(0.0, 1.0);
-
-    // While a tile is in flight: show old value until the tile starts fading
-    // (flyController >= 0.7), then flip to old + pts so it's revealed on arrival.
-    int displayPot;
-    if (_frozenPot != null && _flyController.isAnimating) {
-      displayPot = (_flyController.value >= 0.7)
-          ? _frozenPot! + (_flyingPts ?? 0)
-          : _frozenPot!;
+    // The total goes up when the points land, even if the server is slower
+    final newPoints = _newPoints;
+    final int pot;
+    if (newPoints == null) {
+      pot = game.wordPot;
+    } else if (_pointsController.isAnimating) {
+      pot = _potBeforePoints;
     } else {
-      displayPot = game.wordPot;
+      pot = _potBeforePoints + newPoints;
     }
 
-    return Stack(
-      clipBehavior: Clip.none,
-      alignment: Alignment.center,
-      children: [
-        Container(
-          key: _potKey,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          decoration: BoxDecoration(
-            color: Colors.amber.shade100,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Text(
-            S.pot(displayPot),
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.bold,
-              color: Colors.amber.shade900,
-            ),
-          ),
+    return CompositedTransformTarget(
+      link: _potLink,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.amber.shade100,
+          borderRadius: BorderRadius.circular(12),
         ),
-        if (_bubbleText.isNotEmpty)
-          Positioned.fill(
-            child: Opacity(
-              opacity: bubbleOpacity,
-              child: Center(
-                child: Text(
-                  _bubbleText,
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.amber.shade900,
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
+        // The old total makes way for the points that land on it
+        child: FadeTransition(
+          opacity: newPoints != null && _pointsController.isAnimating
+              ? Tween(begin: 1.0, end: 0.0)
+                  .chain(CurveTween(curve: const Interval(0.7, 0.9)))
+                  .animate(_pointsController)
+              : kAlwaysCompleteAnimation,
+          child: Text(S.pot(pot), style: _potTextStyle),
+        ),
+      ),
     );
   }
 
-  // ── Letter → pot animation trigger ────────────────────────────────────────
+  void _animatePoints(int points, int potBefore) {
+    if (points <= 0) return;
+    _pointsController.forward(from: 0);
+    setState(() {
+      _newPoints = points;
+      _potBeforePoints = potBefore;
+    });
+  }
 
-  void _triggerLetterAnimation(String letter, Offset keyCenter) {
+  void _cancelPoints() {
+    if (!mounted || _newPoints == null) return;
+    _pointsController.stop();
+    setState(() => _newPoints = null);
+  }
+
+  /// Without waiting for the server to accept the letter.
+  void _animateMyLetter(String letter) {
     final userId = ref.read(currentUserIdProvider);
     final game = _currentGame;
-    if (game == null || userId == null) return;
+    if (game == null || userId == null || _isSubmitting) return;
     if (!game.isPlayerTurn(userId)) return;
-
-    final pts = calculateWordPoints(letter, _dictionary);
-    if (pts <= 0) return;
-    final text = '+$pts';
-
-    // Flying tile: skip if submitting or building a call-word buffer
-    if (_isSubmitting || _showCallWordInput) {
-      setState(() { _bubbleText = text; });
-      _bubbleController.forward(from: 0.0);
-      return;
-    }
-
-    final potBox = _potKey.currentContext?.findRenderObject() as RenderBox?;
-    if (potBox == null || !mounted) {
-      setState(() { _bubbleText = text; });
-      _bubbleController.forward(from: 0.0);
-      return;
-    }
-    final potCenter = potBox.localToGlobal(
-      Offset(potBox.size.width / 2, potBox.size.height / 2),
-    );
-
-    // Cancel any in-flight tile and freeze the current pot value
-    final oldEntry = _flyOverlayEntry;
-    _flyOverlayEntry = null;
-    oldEntry?.remove();
-    _flyController.stop();
-    setState(() {
-      _bubbleText = text;
-      _frozenPot = game.wordPot;
-      _flyingPts = pts;
-    });
-    _bubbleController.forward(from: 0.0);
-
-    final entry = _buildFlyingTileEntry(
-      text: text,
-      startPosition: keyCenter,
-      endPosition: potCenter,
-    );
-    _flyOverlayEntry = entry;
-    Overlay.of(context).insert(entry);
-    _flyController.forward(from: 0.0);
+    _animatePoints(calculateWordPoints(letter, _dictionary), game.wordPot);
   }
 
-  // ── Flying tile OverlayEntry ───────────────────────────────────────────────
+  /// Animate the letters of the other players, and drop points that the pot
+  /// on the server has caught up with.
+  void _updatePoints(Game? previous, Game game) {
+    final action = game.lastAction;
+    if (previous != null &&
+        action != null &&
+        action.isAddLetter &&
+        action.timestamp != previous.lastAction?.timestamp &&
+        action.playerId != ref.read(currentUserIdProvider)) {
+      final points = calculateWordPoints(action.letter ?? '', _dictionary);
+      _animatePoints(points, game.wordPot - points);
+      return;
+    }
 
-  OverlayEntry _buildFlyingTileEntry({
-    required String text,
-    required Offset startPosition,
-    required Offset endPosition,
-  }) {
-    final posAnim = CurvedAnimation(
-      parent: _flyController,
-      curve: Curves.easeInOut,
-    );
-    final fadeAnim = CurvedAnimation(
-      parent: _flyController,
-      curve: const Interval(0.7, 1.0, curve: Curves.easeIn),
-    );
-
-    return OverlayEntry(
-      builder: (context) {
-        final colorScheme = Theme.of(context).colorScheme;
-        return AnimatedBuilder(
-          animation: _flyController,
-          builder: (context, _) {
-            final pos = Offset.lerp(
-              Offset(startPosition.dx - 14, startPosition.dy - 19),
-              Offset(endPosition.dx - 14, endPosition.dy - 19),
-              posAnim.value,
-            )!;
-            final opacity = (1.0 - fadeAnim.value).clamp(0.0, 1.0);
-
-            return Positioned(
-              left: pos.dx,
-              top: pos.dy,
-              child: IgnorePointer(
-                child: Opacity(
-                  opacity: opacity,
-                  child: Container(
-                    width: 28,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: colorScheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(6),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withAlpha(60),
-                          blurRadius: 4,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      text,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
+    final newPoints = _newPoints;
+    if (newPoints == null) return;
+    final isRoundOver = previous != null && game.wordPot < previous.wordPot;
+    if (game.wordPot == _potBeforePoints && !isRoundOver) return;
+    final isConfirmed = game.wordPot == _potBeforePoints + newPoints;
+    if (isConfirmed && _pointsController.isAnimating) return;
+    _cancelPoints();
   }
 
   // ── Word display ───────────────────────────────────────────────────────────
@@ -2600,4 +2514,58 @@ class _HistoryEntry {
     required this.timestamp,
     required this.type,
   });
+}
+
+/// "+X", half the size of the viewport and faded at first. It shrinks to the
+/// size of the pot's text, ever faster, and becomes solid on the way.
+class _ShrinkingPoints extends StatelessWidget {
+  final int points;
+  final Animation<double> animation;
+
+  const _ShrinkingPoints({required this.points, required this.animation});
+
+  @override
+  Widget build(BuildContext context) {
+    final text = '+$points';
+    final style = DefaultTextStyle.of(context)
+        .style
+        .merge(_GameScreenState._potTextStyle)
+        .copyWith(letterSpacing: 0); // It would not grow with the font
+    final endFontSize =
+        MediaQuery.textScalerOf(context).scale(style.fontSize!);
+
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style.copyWith(fontSize: endFontSize)),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final viewport = MediaQuery.sizeOf(context);
+    final enlargement = min(
+      viewport.width / 2 / painter.width,
+      viewport.height / 2 / painter.height,
+    );
+    painter.dispose();
+
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: FadeTransition(
+          opacity: Tween(begin: 0.15, end: 1.0)
+              .chain(CurveTween(curve: Curves.easeInCubic))
+              .animate(animation),
+          child: ScaleTransition(
+            scale: Tween(begin: 1.0, end: 1 / enlargement)
+                .chain(CurveTween(curve: Curves.easeInExpo))
+                .animate(animation),
+            // Laid out large and scaled down, to stay sharp
+            child: Text(
+              text,
+              maxLines: 1,
+              softWrap: false,
+              textScaler: TextScaler.noScaling,
+              style: style.copyWith(fontSize: endFontSize * enlargement),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -16,6 +16,11 @@ import 'package:flutter_test/flutter_test.dart';
 class _FakeGameService implements GameService {
   final games = StreamController<Game?>.broadcast();
   int responseTimeoutClaims = 0;
+  Completer<void>? move;
+
+  @override
+  Future<void> submitMove(String gameId, String letter) =>
+      (move = Completer<void>()).future;
 
   @override
   Future<void> claimResponseTimeout(String gameId) async {
@@ -67,6 +72,7 @@ Game _game({
   TurnTimeout? timeout,
   String currentWord = '',
   LastAction? lastAction,
+  int wordPot = 0,
 }) =>
     Game(
       id: 'g1',
@@ -89,6 +95,7 @@ Game _game({
       lastTurnTimeout: timeout,
       currentWord: currentWord,
       lastAction: lastAction,
+      wordPot: wordPot,
       settings: const GameSettings(),
       createdAt: DateTime.now(),
       updatedAt: DateTime.now(),
@@ -351,5 +358,158 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
+  });
+
+  group('points of a new letter', () {
+    LastAction letter(String playerId, String letter, int second) => LastAction(
+          playerId: playerId,
+          playerName: playerId,
+          type: 'add_letter',
+          letter: letter,
+          previousWord: '',
+          resultingWord: letter,
+          timestamp: DateTime(2026, 1, 1, 0, 0, second),
+        );
+
+    Future<_FakeGameService> open(WidgetTester tester, Game game) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final service = _FakeGameService();
+      addTearDown(service.games.close);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          gameServiceProvider.overrideWithValue(service),
+          gamePresenceServiceProvider.overrideWithValue(_FakePresenceService()),
+          soundEffectsProvider.overrideWithValue(_FakeSounds()),
+          currentUserIdProvider.overrideWithValue('giannis'),
+        ],
+        child: const MaterialApp(home: GameScreen(gameId: 'g1')),
+      ));
+      service.games.add(game);
+      await tester.pump();
+      await tester.pump();
+      return service;
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3)); // No timer left running
+    }
+
+    double opacity(WidgetTester tester, String text) => tester
+        .widget<FadeTransition>(find
+            .ancestor(
+                of: find.text(text), matching: find.byType(FadeTransition))
+            .first)
+        .opacity
+        .value;
+
+    testWidgets('shrink into the pot, which then goes up', (tester) async {
+      final service = await open(tester, _game());
+      expect(find.text('Pot: 0'), findsOneWidget);
+
+      await tester.tap(find.text('C'));
+      await tester.pump();
+      final pot = tester.getCenter(find.text('Pot: 0'));
+      final start = tester.getRect(find.text('+3'));
+      expect(start.center, offsetMoreOrLessEquals(pot, epsilon: 1));
+      expect(start.width, moreOrLessEquals(600, epsilon: 2));
+      expect(opacity(tester, '+3'), 0.15);
+
+      // Slow at first
+      await tester.pump(const Duration(milliseconds: 450));
+      final middle = tester.getRect(find.text('+3'));
+      expect(middle.width, inInclusiveRange(550, 599));
+      expect(opacity(tester, 'Pot: 0'), 1);
+      expect(find.text('Pot: 0'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 440));
+      final end = tester.getRect(find.text('+3'));
+      expect(end.center, offsetMoreOrLessEquals(pot, epsilon: 1));
+      expect(end.width, lessThan(120));
+      expect(opacity(tester, '+3'), greaterThan(0.9));
+      expect(opacity(tester, 'Pot: 0'), 0); // Out of the way
+
+      // Landed, though the server has not answered yet
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.pump();
+      expect(find.text('+3'), findsNothing);
+      expect(opacity(tester, 'Pot: 3'), 1);
+
+      service.move!.complete();
+      service.games.add(_game(
+          turn: 1,
+          currentWord: 'C',
+          wordPot: 3,
+          lastAction: letter('giannis', 'C', 1)));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('+3'), findsNothing);
+      expect(find.text('Pot: 3'), findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets('are taken back if the letter is rejected', (tester) async {
+      final service = await open(tester, _game());
+      await tester.tap(find.text('C'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.text('Pot: 3'), findsOneWidget);
+
+      service.move!.completeError(Exception('no'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Pot: 0'), findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets('are shown for the other players too', (tester) async {
+      // Not for a letter from before we joined
+      final service = await open(
+          tester,
+          _game(
+              turn: 2,
+              currentWord: 'C',
+              wordPot: 3,
+              lastAction: letter('kostas', 'C', 1)));
+      expect(find.text('+3'), findsNothing);
+
+      service.games.add(_game(
+          currentWord: 'CO',
+          wordPot: 4,
+          lastAction: letter('petros', 'O', 2)));
+      await tester.pump();
+      await tester.pump();
+      expect(
+        tester.getCenter(find.text('+1')),
+        offsetMoreOrLessEquals(tester.getCenter(find.text('Pot: 3')),
+            epsilon: 1),
+      );
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.text('+1'), findsNothing);
+      expect(find.text('Pot: 4'), findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets('stop when the round ends', (tester) async {
+      final service = await open(tester, _game(turn: 2));
+      service.games.add(_game(
+          currentWord: 'C', wordPot: 3, lastAction: letter('petros', 'C', 1)));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('+3'), findsOneWidget);
+
+      // The pot is back to what it was before the letter
+      service.games.add(_game());
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('+3'), findsNothing);
+      expect(find.text('Pot: 0'), findsOneWidget);
+      await close(tester);
+    });
   });
 }
