@@ -14,7 +14,7 @@ final shareServiceProvider = Provider<ShareService>((ref) {
 class ShareService {
   static const playStoreUrl =
       'https://play.google.com/store/apps/details?id=com.callmyword';
-  static const webPlayUrl = 'https://callmyword.web.app';
+  static const webPlayUrl = 'https://call-my-word-1634f.web.app';
 
   /// Build the invite message with the invite code
   String buildInviteMessage(String inviteCode) =>
