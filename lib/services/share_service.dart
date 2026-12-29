@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config/app_strings.dart';
+
 /// Share service provider
 final shareServiceProvider = Provider<ShareService>((ref) {
   return ShareService();
@@ -12,17 +14,11 @@ final shareServiceProvider = Provider<ShareService>((ref) {
 class ShareService {
   static const playStoreUrl =
       'https://play.google.com/store/apps/details?id=com.callmyword';
-  static const webPlayUrl = 'https://callmyword.web.app';
+  static const webPlayUrl = 'https://call-my-word-1634f.web.app';
 
   /// Build the invite message with the invite code
-  String buildInviteMessage(String inviteCode) {
-    return '''Join me on Call My Word!
-
-Use my invite code: $inviteCode
-
-Download: $playStoreUrl
-Or play online: $webPlayUrl''';
-  }
+  String buildInviteMessage(String inviteCode) =>
+      S.inviteMessage(inviteCode, playStoreUrl, webPlayUrl);
 
   /// Build a shareable link with the invite code
   String buildInviteLink(String inviteCode) {
@@ -40,14 +36,14 @@ Or play online: $webPlayUrl''';
     final message = buildInviteMessage(inviteCode);
     await SharePlus.instance.share(ShareParams(
       text: message,
-      subject: 'Join me on Call My Word!',
+      subject: S.inviteSubject,
     ));
   }
 
   /// Share via email
   Future<bool> shareViaEmail(String inviteCode) async {
     final message = buildInviteMessage(inviteCode);
-    final subject = Uri.encodeComponent('Join me on Call My Word!');
+    final subject = Uri.encodeComponent(S.inviteSubject);
     final body = Uri.encodeComponent(message);
     final emailUri = Uri.parse('mailto:?subject=$subject&body=$body');
 

@@ -43,14 +43,32 @@ class PartyInvite {
   });
 }
 
+/// The latest guest to decline, not answer in time or leave, while the host
+/// decides whether to go on without them
+class PartyGuestOut {
+  final String playerId;
+  final DateTime deadline;
+
+  const PartyGuestOut({required this.playerId, required this.deadline});
+
+  static PartyGuestOut? fromMap(Map<String, dynamic>? data) => data == null
+      ? null
+      : PartyGuestOut(
+          playerId: data['playerId'] as String,
+          deadline: (data['deadline'] as Timestamp).toDate(),
+        );
+}
+
 /// Why a party was cancelled
 enum PartyCancelReason {
   hostCancelled,
-  notEnoughPlayers;
+  notEnoughPlayers,
+  noDecision; // The host did not decide in time whether to go on
 
   static PartyCancelReason? fromString(String? value) => switch (value) {
         'host_cancelled' => PartyCancelReason.hostCancelled,
         'not_enough_players' => PartyCancelReason.notEnoughPlayers,
+        'no_decision' => PartyCancelReason.noDecision,
         _ => null,
       };
 }
@@ -69,6 +87,7 @@ class Lobby {
   final String? gameId;
   // Party only: everyone invited, in the order they were invited
   final List<PartyInvite> invites;
+  final PartyGuestOut? guestOut;
   final PartyCancelReason? cancelReason;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -85,6 +104,7 @@ class Lobby {
     this.status = LobbyStatus.waiting,
     this.gameId,
     this.invites = const [],
+    this.guestOut,
     this.cancelReason,
     required this.createdAt,
     required this.updatedAt,
@@ -113,6 +133,8 @@ class Lobby {
               status: PartyInviteStatus.fromString(invite['status'] as String?),
             ),
       ],
+      guestOut:
+          PartyGuestOut.fromMap(data['guestOut'] as Map<String, dynamic>?),
       cancelReason: PartyCancelReason.fromString(data['cancelReason'] as String?),
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
@@ -124,6 +146,10 @@ class Lobby {
 
   /// Check if lobby can start
   bool get canStart => playerCount >= minPlayers;
+
+  /// Check if any invited friend has not answered yet
+  bool get hasPendingInvites =>
+      invites.any((invite) => invite.status == PartyInviteStatus.pending);
 
   /// Check if lobby is waiting for players
   bool get isWaiting => status == LobbyStatus.waiting;

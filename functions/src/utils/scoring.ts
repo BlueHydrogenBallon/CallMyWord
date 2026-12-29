@@ -111,6 +111,23 @@ export function calculateChallengerWinScore(
 }
 
 /**
+ * Whether a valid continuation beats the called word: it has to be worth more
+ * points, so a tie goes to the caller. An invalid called word always loses.
+ */
+export function continuationBeatsCall(
+  continuationWord: string,
+  calledWord: string,
+  isCalledWordValid: boolean,
+  dictionary = "english"
+): boolean {
+  return (
+    !isCalledWordValid ||
+    calculateWordPot(continuationWord, dictionary) >
+      calculateWordPot(calledWord, dictionary)
+  );
+}
+
+/**
  * Check if any player has reached the target score. If several did, the highest
  * score wins. A tie goes to whoever is next in turn order after `loserId`, the
  * player who lost the round or ran out of time.

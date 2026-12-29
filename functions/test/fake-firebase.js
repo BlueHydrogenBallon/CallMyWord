@@ -50,10 +50,12 @@ const snapshot = (path) => ({
   exists: Boolean(docs[path]),
   data: () => (docs[path] ? clone(docs[path]) : undefined),
 });
+const millis = (v) => (v instanceof Timestamp ? v.toMillis() : v);
 const collection = (name, filters = []) => ({
   doc: (id = `auto${nextId++}`) => ref(`${name}/${id}`),
   where: (field, op, value) => collection(name, [...filters, { field, op, value }]),
   limit: () => collection(name, filters),
+  orderBy: () => collection(name, filters),
   get: async () => {
     const matches = Object.keys(docs)
       .filter((p) => p.startsWith(`${name}/`) && p.split("/").length === 2)
@@ -62,7 +64,8 @@ const collection = (name, filters = []) => ({
           const actual = docs[p][field];
           if (op === "==") return actual === value;
           if (actual == null) return false;
-          const diff = actual.toMillis() - value.toMillis();
+          if (op === "array-contains") return actual.includes(value);
+          const diff = millis(actual) - millis(value);
           return op === "<" ? diff < 0 : diff <= 0;
         })
       )
@@ -104,6 +107,7 @@ Module._load = function (request, ...rest) {
 };
 console.log = () => {};
 const actions = require("../lib/game-actions");
+const matchmaking = require("../lib/matchmaking");
 const party = {
   ...require("../lib/party"),
   ...require("../lib/friend-challenges"),
@@ -166,7 +170,7 @@ const reset = () => {
 };
 
 module.exports = {
-  actions, party, docs: () => docs, call, game, inSeconds, letterBy, newGame, onTurn, reset, runOut,
+  actions, matchmaking, party, docs: () => docs, call, game, inSeconds, letterBy, newGame, onTurn, reset, runOut,
   secondsLeft, COMP, G, K, P,
   setLastSeen: (id, value) => void (rtdb[`gamePresence/g1/${id}/lastSeen`] = value),
 };

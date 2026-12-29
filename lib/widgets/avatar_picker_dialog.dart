@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../config/app_strings.dart';
 import '../config/avatars.dart';
 
 /// Dialog that displays a grid of predefined avatars for the user to pick from.
@@ -16,7 +17,7 @@ class AvatarPickerDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Choose Avatar'),
+      title: Text(S.chooseAvatar),
       content: SizedBox(
         width: double.maxFinite,
         child: GridView.builder(
@@ -62,7 +63,7 @@ class AvatarPickerDialog extends StatelessWidget {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
+          child: Text(S.cancel),
         ),
       ],
     );

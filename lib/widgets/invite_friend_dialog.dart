@@ -203,7 +203,7 @@ class _InviteFriendDialogState extends ConsumerState<InviteFriendDialog> {
       return Column(
         children: [
           Text(
-            _error ?? 'Failed to load invite code',
+            _error ?? S.inviteCodeFailed,
             style: const TextStyle(color: Colors.red, fontSize: 12),
             textAlign: TextAlign.center,
           ),
@@ -243,7 +243,7 @@ class _InviteFriendDialogState extends ConsumerState<InviteFriendDialog> {
 
     if (!success && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open email app')),
+        SnackBar(content: Text(S.emailAppFailed)),
       );
     }
   }

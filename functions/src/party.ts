@@ -8,6 +8,8 @@ import {
   StartPartyGameRequest,
   StartPartyGameResponse,
   LeavePartyLobbyRequest,
+  ContinuePartyRequest,
+  EndUndecidedPartyRequest,
   FriendChallenge,
   Friend,
   Lobby,
@@ -15,15 +17,21 @@ import {
   PartyInvite,
   PartyInviteStatus,
 } from "./types";
-import { createGameFromLobby, getDefaultGameSettings } from "./utils";
+import { createGameFromLobby, getDefaultGameSettings, parseDictionary } from "./utils";
 
 const db = getFirestore();
 
 // Party invites expire after 5 minutes (longer than 1v1 challenges)
 const PARTY_INVITE_EXPIRY_SECONDS = 300;
 
-/** A party game needs the host and at least two friends. */
+/** A party is for the host and at least two invited friends. */
 export const MIN_PARTY_PLAYERS = 3;
+
+/** Once a guest is out, the host may play with whoever is left. */
+const MIN_PLAYERS_WITHOUT_GUEST = 2;
+
+/** How long the host has to decide whether to go on without a guest. */
+const GUEST_OUT_DECISION_SECONDS = 15;
 
 // ═══════════════════════════════════════════════════════════════
 // CREATE PARTY LOBBY
@@ -37,7 +45,7 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
 
     const hostId = request.auth.uid;
     const invitedFriendIds = request.data.invitedFriendIds;
-    const dictionary = request.data.dictionary || "english";
+    const dictionary = parseDictionary(request.data.dictionary);
 
     if (!invitedFriendIds || invitedFriendIds.length < MIN_PARTY_PLAYERS - 1) {
       throw new HttpsError(
@@ -116,6 +124,7 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
           { name: invitedNames[id], status: "pending" },
         ])
       ),
+      guestOut: null,
       cancelReason: null,
     };
 
@@ -144,6 +153,7 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
         gameId: null,
         lobbyId: lobbyRef.id,
         isParty: true,
+        dictionary,
         createdAt: now,
         expiresAt,
       };
@@ -294,10 +304,10 @@ export const startPartyGame = onCall<StartPartyGameRequest>(
         throw new HttpsError("failed-precondition", "Lobby is no longer in waiting state");
       }
 
-      if (lobby.playerCount < MIN_PARTY_PLAYERS) {
+      if (lobby.playerCount < lobby.minPlayers) {
         throw new HttpsError(
           "failed-precondition",
-          `Need at least ${MIN_PARTY_PLAYERS} players to start`
+          `Need at least ${lobby.minPlayers} players to start`
         );
       }
 
@@ -395,13 +405,91 @@ export const leavePartyLobby = onCall<LeavePartyLobbyRequest>(
 );
 
 // ═══════════════════════════════════════════════════════════════
+// GOING ON WITHOUT A GUEST
+// The host starts the game (startPartyGame), keeps waiting for the friends
+// who have not answered (continueParty), or ends the party (leavePartyLobby).
+// ═══════════════════════════════════════════════════════════════
+
+export const continueParty = onCall<ContinuePartyRequest>(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Must be signed in");
+  }
+
+  const userId = request.auth.uid;
+  const { lobbyId } = request.data;
+
+  if (!lobbyId) {
+    throw new HttpsError("invalid-argument", "Missing lobbyId");
+  }
+
+  await db.runTransaction(async (transaction) => {
+    const lobbyRef = db.collection("lobbies").doc(lobbyId);
+    const lobbyDoc = await transaction.get(lobbyRef);
+
+    if (!lobbyDoc.exists) {
+      throw new HttpsError("not-found", "Lobby not found");
+    }
+
+    const lobby = lobbyDoc.data() as Lobby;
+
+    if (lobby.hostId !== userId) {
+      throw new HttpsError("permission-denied", "Only the host can continue the party");
+    }
+
+    if (lobby.status !== "waiting") {
+      throw new HttpsError("failed-precondition", "Lobby is no longer in waiting state");
+    }
+
+    transaction.update(lobbyRef, {
+      guestOut: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return { success: true };
+});
+
+/**
+ * End a party whose host did not decide in time. Any player's app may call
+ * this, in case the host's is closed. Does nothing if there is time left or
+ * the host has decided.
+ */
+export const endUndecidedParty = onCall<EndUndecidedPartyRequest>(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Must be signed in");
+  }
+
+  const userId = request.auth.uid;
+  const { lobbyId } = request.data;
+
+  if (!lobbyId) {
+    throw new HttpsError("invalid-argument", "Missing lobbyId");
+  }
+
+  await cancelParty(
+    lobbyId,
+    "no_decision",
+    (lobby) =>
+      lobby.playerIds.includes(userId) &&
+      !!lobby.guestOut &&
+      lobby.guestOut.deadline.toMillis() <= Date.now()
+  );
+
+  return { success: true };
+});
+
+// ═══════════════════════════════════════════════════════════════
 // GUESTS ANSWERING OR LEAVING
-// The party goes on without guests who decline, don't answer in time or
-// leave, until it can no longer reach MIN_PARTY_PLAYERS.
+// When a guest declines, doesn't answer in time or leaves, the host decides
+// whether to go on. The party is cancelled if nobody else is left.
 // ═══════════════════════════════════════════════════════════════
 
 /** Cancel a party that is still waiting, and every invite not yet answered. */
-async function cancelParty(lobbyId: string, reason: PartyCancelReason): Promise<void> {
+async function cancelParty(
+  lobbyId: string,
+  reason: PartyCancelReason,
+  condition: (lobby: Lobby) => boolean = () => true
+): Promise<void> {
   await db.runTransaction(async (transaction) => {
     const lobbyRef = db.collection("lobbies").doc(lobbyId);
     const lobbyDoc = await transaction.get(lobbyRef);
@@ -410,7 +498,9 @@ async function cancelParty(lobbyId: string, reason: PartyCancelReason): Promise<
         .where("lobbyId", "==", lobbyId)
         .where("status", "==", "pending")
     );
-    if (!lobbyDoc.exists || (lobbyDoc.data() as Lobby).status !== "waiting") return;
+    if (!lobbyDoc.exists) return;
+    const lobby = lobbyDoc.data() as Lobby;
+    if (lobby.status !== "waiting" || !condition(lobby)) return;
 
     transaction.update(lobbyRef, {
       status: "cancelled",
@@ -461,7 +551,8 @@ export async function updatePartyGuest(
       (doc) =>
         doc.id !== own?.id && (doc.data() as FriendChallenge).status === "pending"
     );
-    const canStillStart = playerIds.length + unanswered.length >= MIN_PARTY_PLAYERS;
+    const canStillStart =
+      playerIds.length + unanswered.length >= MIN_PLAYERS_WITHOUT_GUEST;
 
     const playerNames = { ...lobby.playerNames };
     delete playerNames[playerId];
@@ -472,10 +563,17 @@ export async function updatePartyGuest(
         playerCount: playerIds.length,
       }),
       ...(lobby.invites?.[playerId] && { [`invites.${playerId}.status`]: status }),
-      ...(!canStillStart && {
-        status: "cancelled",
-        cancelReason: "not_enough_players",
-      }),
+      ...(canStillStart
+        ? {
+            minPlayers: MIN_PLAYERS_WITHOUT_GUEST,
+            guestOut: {
+              playerId,
+              deadline: Timestamp.fromMillis(
+                Date.now() + GUEST_OUT_DECISION_SECONDS * 1000
+              ),
+            },
+          }
+        : { status: "cancelled", cancelReason: "not_enough_players" }),
       updatedAt: FieldValue.serverTimestamp(),
     });
     if (!canStillStart) {

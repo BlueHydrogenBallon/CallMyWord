@@ -255,6 +255,9 @@ class WordCallHistoryEntry {
   final String? continuationWord;
   final bool wasCalledWordValid;
   final bool? wasContinuationValid;
+
+  /// A valid continuation still loses to a called word worth as much or more
+  final bool didContinuationWin;
   final String? winnerId;
   final String? winnerName;
   final int pointsAwarded;
@@ -269,6 +272,7 @@ class WordCallHistoryEntry {
     this.continuationWord,
     required this.wasCalledWordValid,
     this.wasContinuationValid,
+    this.didContinuationWin = false,
     this.winnerId,
     this.winnerName,
     required this.pointsAwarded,
@@ -285,6 +289,9 @@ class WordCallHistoryEntry {
       continuationWord: map['continuationWord'],
       wasCalledWordValid: map['wasCalledWordValid'] ?? false,
       wasContinuationValid: map['wasContinuationValid'],
+      // Rounds from before this was stored: any valid continuation won
+      didContinuationWin:
+          map['didContinuationWin'] ?? map['wasContinuationValid'] == true,
       winnerId: map['winnerId'],
       winnerName: map['winnerName'],
       pointsAwarded: map['pointsAwarded'] ?? 0,

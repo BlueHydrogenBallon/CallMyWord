@@ -3,6 +3,7 @@ import 'package:call_my_word/config/word_list_licenses.dart';
 import 'package:call_my_word/screens/about_screen.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -11,8 +12,10 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const MaterialApp(
-      home: Scaffold(body: Column(children: [AboutLink()])),
+    await tester.pumpWidget(const ProviderScope(
+      child: MaterialApp(
+        home: Scaffold(body: Column(children: [AboutLink()])),
+      ),
     ));
     expect(tester.getSize(find.byType(AboutLink)).height,
         lessThanOrEqualTo(48));

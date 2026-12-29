@@ -20,6 +20,8 @@ class FriendChallenge {
   final String? gameId;
   final String? lobbyId;
   final bool isParty;
+  // The language of the game
+  final String dictionary;
   // Set when a party invitation is cancelled
   final String? cancelReason;
   final DateTime createdAt;
@@ -35,6 +37,7 @@ class FriendChallenge {
     this.gameId,
     this.lobbyId,
     this.isParty = false,
+    this.dictionary = 'english',
     this.cancelReason,
     required this.createdAt,
     required this.expiresAt,
@@ -64,6 +67,7 @@ class FriendChallenge {
       gameId: data['gameId'],
       lobbyId: data['lobbyId'],
       isParty: data['isParty'] as bool? ?? false,
+      dictionary: data['dictionary'] as String? ?? 'english',
       cancelReason: data['cancelReason'] as String?,
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       expiresAt: (data['expiresAt'] as Timestamp?)?.toDate() ??
@@ -81,6 +85,7 @@ class FriendChallenge {
       'gameId': gameId,
       'lobbyId': lobbyId,
       'isParty': isParty,
+      'dictionary': dictionary,
       'createdAt': Timestamp.fromDate(createdAt),
       'expiresAt': Timestamp.fromDate(expiresAt),
     };
@@ -101,6 +106,7 @@ class FriendChallenge {
       gameId: gameId ?? this.gameId,
       lobbyId: lobbyId ?? this.lobbyId,
       isParty: isParty,
+      dictionary: dictionary,
       cancelReason: cancelReason,
       createdAt: createdAt,
       expiresAt: expiresAt,

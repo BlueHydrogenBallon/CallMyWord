@@ -7,7 +7,7 @@ import {
   JoinOrCreateLobbyResponse,
   LeaveLobbyRequest,
 } from "./types";
-import { createGameFromLobby, getDefaultGameSettings } from "./utils";
+import { createGameFromLobby, getDefaultGameSettings, parseDictionary } from "./utils";
 
 const db = getFirestore();
 
@@ -27,12 +27,12 @@ export const joinOrCreateLobby = onCall<JoinOrCreateLobbyRequest>(
 
     const playerId = request.auth.uid;
     const playerName = request.data.playerName || "Player";
-    const dictionary = request.data.dictionary || "english";
+    const dictionary = parseDictionary(request.data.dictionary);
     console.log("Player:", playerId, playerName, "dictionary:", dictionary);
 
     // Step 1: Check if player is already in an active lobby
     console.log("Step 1: Checking for existing lobby...");
-    const existingLobby = await findExistingLobby(playerId);
+    const existingLobby = await findExistingLobby(playerId, dictionary);
     if (existingLobby) {
       console.log("Found existing lobby:", existingLobby.id, existingLobby.status);
       return {
@@ -68,9 +68,12 @@ export const joinOrCreateLobby = onCall<JoinOrCreateLobbyRequest>(
  * Active / finished games are NOT returned here — rejoining an
  * in-progress game is handled separately by the client-side
  * rejoin popup on the home screen.
+ *
+ * A search left over in another language is cancelled instead.
  */
 async function findExistingLobby(
-  playerId: string
+  playerId: string,
+  dictionary: string
 ): Promise<(Lobby & { id: string }) | null> {
   const waitingSnapshot = await db
     .collection("lobbies")
@@ -81,10 +84,42 @@ async function findExistingLobby(
 
   if (!waitingSnapshot.empty) {
     const doc = waitingSnapshot.docs[0];
-    return { id: doc.id, ...doc.data() } as Lobby & { id: string };
+    const lobby = doc.data() as Lobby & { isPrivate?: boolean };
+    if (!lobby.isPrivate && (lobby.dictionary || "english") !== dictionary) {
+      return cancelLeftoverSearch(doc.id, playerId);
+    }
+    return { ...lobby, id: doc.id };
   }
 
   return null;
+}
+
+/**
+ * Cancel a search the player no longer wants. If an opponent joined it in the
+ * meantime, that game has started, so the lobby is returned instead.
+ */
+async function cancelLeftoverSearch(
+  lobbyId: string,
+  playerId: string
+): Promise<(Lobby & { id: string }) | null> {
+  const lobbyRef = db.collection("lobbies").doc(lobbyId);
+  return db.runTransaction(async (transaction) => {
+    const lobbyDoc = await transaction.get(lobbyRef);
+    const lobby = lobbyDoc.data() as Lobby | undefined;
+    if (!lobby || lobby.status === "cancelled") return null;
+    if (lobby.status !== "waiting" || lobby.playerIds.some((id) => id !== playerId)) {
+      return { ...lobby, id: lobbyId };
+    }
+
+    transaction.update(lobbyRef, {
+      status: "cancelled",
+      playerIds: [],
+      playerNames: {},
+      playerCount: 0,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return null;
+  });
 }
 
 /**

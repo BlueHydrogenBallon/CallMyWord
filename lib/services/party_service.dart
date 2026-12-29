@@ -41,7 +41,7 @@ class PartyService {
     final callable = _functions.httpsCallable('createPartyLobby');
     final result = await callable.call<Map<String, dynamic>>({
       'invitedFriendIds': friendIds,
-      'dictionary': kDictionary,
+      'dictionary': appLanguage.dictionary,
     });
 
     final data = result.data;
@@ -74,6 +74,22 @@ class PartyService {
     });
 
     return result.data['gameId'] as String;
+  }
+
+  /// Keep waiting for the others after a guest is out (host only)
+  Future<void> continueParty(String lobbyId) async {
+    final callable = _functions.httpsCallable('continueParty');
+    await callable.call<void>({
+      'lobbyId': lobbyId,
+    });
+  }
+
+  /// End a party whose host did not decide in time whether to go on
+  Future<void> endUndecidedParty(String lobbyId) async {
+    final callable = _functions.httpsCallable('endUndecidedParty');
+    await callable.call<void>({
+      'lobbyId': lobbyId,
+    });
   }
 
   /// Leave a party lobby

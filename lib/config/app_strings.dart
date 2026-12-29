@@ -19,14 +19,15 @@ const Map<String, int> _greekLetterPoints = {
   'Φ': 8, 'Χ': 8, 'Ψ': 10, 'Ω': 3,
 };
 
-/// Calculate total point value of a word (Scrabble-style)
-int calculateWordPoints(String word) {
-  final points = kIsGreek ? _greekLetterPoints : _englishLetterPoints;
+/// Calculate total point value of a word (Scrabble-style), in the language
+/// of its game
+int calculateWordPoints(String word, String dictionary) {
+  final points = dictionary == 'greek' ? _greekLetterPoints : _englishLetterPoints;
   return word.toUpperCase().split('').fold(0, (sum, ch) => sum + (points[ch] ?? 0));
 }
 
-/// App-wide strings. Returns Greek or English based on the build-time
-/// DICTIONARY constant (`--dart-define=DICTIONARY=greek`).
+/// App-wide strings, in the player's language. Example words are in the
+/// language of the game instead.
 class S {
   S._();
 
@@ -121,6 +122,18 @@ class S {
           '• Win a challenge defense: Word Pot + Word Bonus\n'
           '• Catch a bluff: Bluff Bonus';
 
+  // ─── Language ─────────────────────────────────────────────────────────────
+
+  static String languageTooltip(String current) =>
+      kIsGreek ? 'Γλώσσα: $current' : 'Language: $current';
+  static String gameLanguage(String dictionary) {
+    final language = dictionary == 'greek' ? greekWords : englishWords;
+    return kIsGreek ? 'Παιχνίδι στα $language' : 'Game in $language';
+  }
+
+  static String _example(String word) =>
+      kIsGreek ? 'π.χ., $word' : 'e.g., $word';
+
   // ─── Game Screen ──────────────────────────────────────────────────────────
 
   static String get game => kIsGreek ? 'Παιχνίδι' : 'Game';
@@ -139,8 +152,8 @@ class S {
   static String enterWordStartingWith(String word) => kIsGreek
       ? 'Πληκτρολόγησε μια έγκυρη λέξη που ξεκινά με "$word":'
       : 'Enter a valid word starting with "$word":';
-  static String get wordHintChallenge =>
-      kIsGreek ? 'π.χ., ΕΦΗΜΕΡΗ' : 'e.g., FRAGILE';
+  static String wordHintChallenge(String dictionary) =>
+      _example(dictionary == 'greek' ? 'ΕΦΗΜΕΡΗ' : 'FRAGILE');
   static String get wordMinLength => kIsGreek
       ? 'Η λέξη πρέπει να έχει τουλάχιστον 4 γράμματα'
       : 'Word must be at least 4 letters';
@@ -160,8 +173,8 @@ class S {
       kIsGreek
           ? 'Πληκτρολόγησε έγκυρη λέξη που ξεκινά με "$fragment" και είναι διαφορετική από "$calledWord":'
           : 'Enter a valid word starting with "$fragment", other than "$calledWord":';
-  static String wordHintContinuation(String f) =>
-      kIsGreek ? 'π.χ., $fΩΝΑ' : 'e.g., ${f}FYING';
+  static String wordHintContinuation(String f, String dictionary) =>
+      _example(dictionary == 'greek' ? '${f}ΩΝΑ' : '${f}FYING');
   static String mustHaveHigherValueThan(String word, int pts) => kIsGreek
       ? 'Πρέπει να έχει περισσότερους πόντους από "$word" ($pts pts) για να κερδίσεις!'
       : 'Must have higher value than "$word" ($pts pts) to win!';
@@ -185,6 +198,35 @@ class S {
       kIsGreek ? 'ΚΕΡΔΙΣΕΣ ΤΟ POT!' : 'POT WON!';
   static String get potLost =>
       kIsGreek ? 'ΕΧΑΣΕΣ ΤΟ POT' : 'POT LOST';
+  static String wordPoints(int amount) =>
+      '$amount ${kIsGreek ? "πόντοι" : "pts"}';
+  static String get opponent => kIsGreek ? 'Αντίπαλος' : 'Opponent';
+  static String get noDefinition =>
+      kIsGreek ? 'Δεν βρέθηκε ορισμός' : 'No definition found';
+  static String playerChallenges(String a, String b) => kIsGreek
+      ? 'Πρόκληση: $a εναντίον $b'
+      : '$a challenges $b';
+  static String isBluffing(String name) => kIsGreek
+      ? 'Πιστεύεις ότι μπλοφάρει; ($name)'
+      : 'Do you think $name is bluffing?';
+  static String get joinChallenge =>
+      kIsGreek ? 'Συμμετοχή' : 'Join Challenge';
+  static String get pass => kIsGreek ? 'Πάσο' : 'Pass';
+  static String challengeVote(String? type) =>
+      _voted(type == 'join' ? joinChallenge : pass);
+  static String wordCallVote(String? type) => _voted(switch (type) {
+        'continue' => continueWord,
+        'challenge' => challenge,
+        _ => acceptWord,
+      });
+  static String _voted(String vote) =>
+      kIsGreek ? 'Ψήφισες: $vote' : 'You voted: $vote';
+  static String waitingForResponses(int n, int total) => kIsGreek
+      ? 'Αναμονή για απαντήσεις ($n/$total)'
+      : 'Waiting for responses ($n/$total)';
+  static String waitingForOthers(int n, int total) => kIsGreek
+      ? 'Αναμονή για τους άλλους ($n/$total)'
+      : 'Waiting for others ($n/$total)';
   static String points(int amount) =>
       '+$amount ${kIsGreek ? "πόντοι" : "pts"}';
   static String get bothWordsInvalid =>
@@ -196,8 +238,8 @@ class S {
   static String get needMoreLetters => kIsGreek
       ? 'Χρειάζεσαι 2+ γράμματα για πρόκληση'
       : 'Need 2+ letters to challenge';
-  static String get wordHintCallWord =>
-      kIsGreek ? 'π.χ., ΑΛΟΓΟ' : 'e.g., HORSE';
+  static String wordHintCallWord(String dictionary) =>
+      _example(dictionary == 'greek' ? 'ΑΛΟΓΟ' : 'HORSE');
   static String get muteSound =>
       kIsGreek ? 'Σίγαση ηχητικών' : 'Mute sound effects';
   static String get unmuteSound =>
@@ -493,6 +535,29 @@ class S {
   static String get partyNotEnoughPlayers => kIsGreek
       ? 'Η ομάδα ακυρώθηκε: δεν δέχτηκαν αρκετοί παίκτες'
       : 'Party cancelled: not enough players accepted';
+  static String get partyNoDecision => kIsGreek
+      ? 'Η ομάδα ακυρώθηκε: ο χρόνος επιλογής τελείωσε'
+      : 'Party cancelled: time to decide ran out';
+  static String guestDeclined(String name) => kIsGreek
+      ? 'Ο/Η $name αρνήθηκε την πρόσκληση'
+      : '$name declined the invite';
+  static String guestDidNotAnswer(String name) => kIsGreek
+      ? 'Ο/Η $name δεν απάντησε εγκαίρως'
+      : "$name didn't answer in time";
+  static String guestLeft(String name) => kIsGreek
+      ? 'Ο/Η $name αποχώρησε από την ομάδα'
+      : '$name left the party';
+  static String playWithTheRest(int count) => kIsGreek
+      ? 'Παιχνίδι με τους υπόλοιπους ($count παίκτες)'
+      : 'Play with the rest ($count players)';
+  static String get waitForTheRest => kIsGreek
+      ? 'Συνέχεια με τους υπόλοιπους'
+      : 'Continue with the rest';
+  static String get returnToHome =>
+      kIsGreek ? 'Επιστροφή στην Αρχική' : 'Return to Home';
+  static String hostIsDeciding(String host) => kIsGreek
+      ? 'Ο/Η $host αποφασίζει αν θα συνεχίσετε. Αλλιώς επιστρέφετε στην αρχική.'
+      : '$host is deciding whether to go on. Otherwise you all return home.';
   static String playersJoined(int count, int min) => kIsGreek
       ? 'Παίκτες: $count (χρειάζονται τουλάχιστον $min)'
       : 'Players: $count (at least $min needed)';
@@ -649,4 +714,30 @@ class S {
       kIsGreek ? 'Μοιράσου τον κωδικό πρόσκλησής σου' : 'Share your invite code';
   static String get tapToCopyCode =>
       kIsGreek ? 'Πάτα για αντιγραφή' : 'Tap to copy';
+  static String get inviteSubject =>
+      kIsGreek ? 'Παίξε μαζί μου Call My Word!' : 'Join me on Call My Word!';
+  static String inviteMessage(String code, String storeUrl, String webUrl) =>
+      kIsGreek
+          ? '$inviteSubject\n\n'
+              'Ο κωδικός πρόσκλησής μου: $code\n\n'
+              'Κατέβασέ το: $storeUrl\n'
+              'Ή παίξε online: $webUrl'
+          : '$inviteSubject\n\n'
+              'Use my invite code: $code\n\n'
+              'Download: $storeUrl\n'
+              'Or play online: $webUrl';
+  static String get inviteCodeFailed => kIsGreek
+      ? 'Δεν φορτώθηκε ο κωδικός πρόσκλησης'
+      : 'Failed to load invite code';
+  static String get emailAppFailed => kIsGreek
+      ? 'Δεν άνοιξε η εφαρμογή email'
+      : 'Could not open email app';
+
+  // ─── Other ────────────────────────────────────────────────────────────────
+
+  static String get advertisement => kIsGreek ? 'Διαφήμιση' : 'Advertisement';
+  static String closeIn(int seconds) =>
+      kIsGreek ? 'Κλείσιμο σε $seconds...' : 'Close in $seconds...';
+  static String cancelFailed(String e) =>
+      kIsGreek ? 'Η ακύρωση απέτυχε: $e' : 'Failed to cancel: $e';
 }

@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../config/app_config.dart';
 import '../models/friend_challenge.dart';
 
 /// Friend challenge service provider
@@ -45,11 +46,12 @@ class FriendChallengeService {
   CollectionReference<Map<String, dynamic>> get _challengesCollection =>
       _firestore.collection('friendChallenges');
 
-  /// Challenge a friend
+  /// Challenge a friend, in the player's own language
   Future<FriendChallengeResult> challengeFriend(String friendUserId) async {
     final callable = _functions.httpsCallable('challengeFriend');
     final result = await callable.call<Map<String, dynamic>>({
       'friendUserId': friendUserId,
+      'dictionary': appLanguage.dictionary,
     });
 
     final data = result.data;

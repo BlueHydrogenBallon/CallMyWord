@@ -25,6 +25,7 @@ dependencies:
 
   # Utilities
   uuid: ^4.5.1
+  shared_preferences: ^2.3.0
 
   # Audio
   audioplayers: ^6.1.0
@@ -62,6 +63,7 @@ flutter:
   assets:
     - assets/audio/
     - assets/images/
+    - assets/images/flags/
     - functions/src/utils/words_english.txt
     - functions/src/utils/words_greek.txt
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -25,6 +27,7 @@ class PartyWaitingScreen extends ConsumerStatefulWidget {
 class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
   bool _isStarting = false;
   bool _isLeaving = false;
+  bool _isEnding = false;
   bool _navigatedToGame = false;
   bool _isClosing = false; // Leaving this screen; never pop it twice
 
@@ -155,7 +158,20 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
             const SizedBox(height: 16),
 
             // Action buttons
-            if (widget.isHost) ...[
+            if (lobby.guestOut case final guestOut?) ...[
+              _GuestOutPanel(
+                key: ValueKey(guestOut.deadline), // Restart for each guest
+                lobby: lobby,
+                guestOut: guestOut,
+                isHost: widget.isHost,
+                isBusy: _isStarting || _isLeaving,
+                onPlay: lobby.canStart && !lobby.hasPendingInvites
+                    ? _onStart
+                    : _onContinue,
+                onReturnHome: _onLeave,
+                onTimeUp: _onDecisionTimeUp,
+              ),
+            ] else if (widget.isHost) ...[
               // Host: Start Game button
               SizedBox(
                 width: double.infinity,
@@ -195,16 +211,17 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
               ),
             ],
 
-            const SizedBox(height: 12),
-
-            // Leave button
-            TextButton(
-              onPressed: _isLeaving ? null : _onLeave,
-              child: Text(
-                widget.isHost ? S.cancelParty : S.leaveParty,
-                style: const TextStyle(color: Colors.red),
+            // Leave button. While deciding, the host has "Return to Home".
+            if (!widget.isHost || lobby.guestOut == null) ...[
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _isLeaving ? null : _onLeave,
+                child: Text(
+                  widget.isHost ? S.cancelParty : S.leaveParty,
+                  style: const TextStyle(color: Colors.red),
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -289,11 +306,12 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
   void _closeCancelled(Lobby lobby) {
     if (_isClosing) return;
     _isClosing = true;
-    final message = lobby.cancelReason == PartyCancelReason.notEnoughPlayers
-        ? S.partyNotEnoughPlayers
-        : widget.isHost
-            ? S.partyCancelled
-            : S.partyCancelledByHost(lobby.hostDisplayName);
+    final message = switch (lobby.cancelReason) {
+      PartyCancelReason.notEnoughPlayers => S.partyNotEnoughPlayers,
+      PartyCancelReason.noDecision => S.partyNoDecision,
+      _ when widget.isHost => S.partyCancelled,
+      _ => S.partyCancelledByHost(lobby.hostDisplayName),
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
@@ -321,6 +339,39 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
     }
   }
 
+  /// Go on without the guest who is out, while others have yet to answer.
+  Future<void> _onContinue() async {
+    if (_isStarting) return;
+
+    setState(() => _isStarting = true);
+
+    try {
+      await ref.read(partyServiceProvider).continueParty(widget.lobbyId);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(S.errorMsg(e.toString()))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isStarting = false);
+    }
+  }
+
+  /// The host did not decide in time. The lobby watcher then takes everyone
+  /// home. Called again every second until it does, so errors can be ignored.
+  Future<void> _onDecisionTimeUp() async {
+    if (_isEnding || _isStarting || _isClosing) return;
+    _isEnding = true;
+    try {
+      await ref.read(partyServiceProvider).endUndecidedParty(widget.lobbyId);
+    } catch (e) {
+      debugPrint('Could not end the party: $e');
+    } finally {
+      _isEnding = false;
+    }
+  }
+
   Future<void> _onLeave() async {
     if (_isLeaving || _isClosing) return;
 
@@ -345,4 +396,141 @@ class _PartyWaitingScreenState extends ConsumerState<PartyWaitingScreen> {
       }
     }
   }
+}
+
+/// Says which guest is out. The host chooses to play with the rest or return
+/// everyone home, which happens by itself when the countdown reaches zero.
+class _GuestOutPanel extends StatefulWidget {
+  final Lobby lobby;
+  final PartyGuestOut guestOut;
+  final bool isHost;
+  final bool isBusy;
+  final VoidCallback onPlay;
+  final VoidCallback onReturnHome;
+  final VoidCallback onTimeUp;
+
+  const _GuestOutPanel({
+    super.key,
+    required this.lobby,
+    required this.guestOut,
+    required this.isHost,
+    required this.isBusy,
+    required this.onPlay,
+    required this.onReturnHome,
+    required this.onTimeUp,
+  });
+
+  @override
+  State<_GuestOutPanel> createState() => _GuestOutPanelState();
+}
+
+class _GuestOutPanelState extends State<_GuestOutPanel> {
+  static const _seconds = 15; // Same as the server's
+
+  // Guests' apps only end the party if the host's app has not done it
+  static const _guestDelaySeconds = 3;
+
+  // Counted from when we heard of it, as this device's clock may be wrong
+  late final Timer _timer;
+  int _secondsPassed = 0;
+
+  int get _secondsLeft => (_seconds - _secondsPassed).clamp(0, _seconds);
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      // timer.tick also counts seconds missed while the app was suspended
+      setState(() => _secondsPassed = timer.tick);
+      if (_secondsPassed >= _seconds + (widget.isHost ? 0 : _guestDelaySeconds)) {
+        widget.onTimeUp();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lobby = widget.lobby;
+    final guest = lobby.invites
+        .where((invite) => invite.playerId == widget.guestOut.playerId)
+        .firstOrNull;
+    final name = guest?.name ?? 'Player';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          switch (guest?.status) {
+            PartyInviteStatus.declined => S.guestDeclined(name),
+            PartyInviteStatus.expired => S.guestDidNotAnswer(name),
+            _ => S.guestLeft(name),
+          },
+          textAlign: TextAlign.center,
+          style: Theme.of(context)
+              .textTheme
+              .titleMedium
+              ?.copyWith(fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 12),
+        if (widget.isHost) ...[
+          ElevatedButton(
+            onPressed: widget.isBusy ? null : widget.onPlay,
+            child: Text(
+              lobby.canStart && !lobby.hasPendingInvites
+                  ? S.playWithTheRest(lobby.playerCount)
+                  : S.waitForTheRest,
+              textAlign: TextAlign.center,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: widget.isBusy ? null : widget.onReturnHome,
+                  child: Text(S.returnToHome, textAlign: TextAlign.center),
+                ),
+              ),
+              const SizedBox(width: 12),
+              _buildCountdown(),
+            ],
+          ),
+        ] else
+          Row(
+            children: [
+              Expanded(child: Text(S.hostIsDeciding(lobby.hostDisplayName))),
+              const SizedBox(width: 12),
+              _buildCountdown(),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildCountdown() => SizedBox.square(
+        dimension: 44,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            CircularProgressIndicator(
+              value: _secondsLeft / _seconds,
+              strokeWidth: 3,
+              color: Colors.red,
+              backgroundColor: Colors.grey.shade300,
+            ),
+            Center(
+              child: Text(
+                '$_secondsLeft',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      );
 }

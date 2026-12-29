@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/app_strings.dart';
+import '../providers/language_provider.dart';
 
 /// Small link to the About screen, for the bottom of the home screen.
-class AboutLink extends StatelessWidget {
+class AboutLink extends ConsumerWidget {
   const AboutLink({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(languageProvider); // Stays on screen when it changes
     return Center(
       child: TextButton(
         style: TextButton.styleFrom(

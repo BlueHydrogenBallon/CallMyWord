@@ -58,11 +58,13 @@ class _IncomingChallengeDialogState
 
     final String? message;
     if (challenge?.status == ChallengeStatus.cancelled) {
-      message = challenge!.cancelReason == 'not_enough_players'
-          ? S.partyNotEnoughPlayers
-          : challenge.isParty
-              ? S.partyCancelledByHost(challenge.challengerName)
-              : S.challengeCancelledBy(challenge.challengerName);
+      message = switch (challenge!.cancelReason) {
+        'not_enough_players' => S.partyNotEnoughPlayers,
+        'no_decision' => S.partyNoDecision,
+        _ when challenge.isParty =>
+          S.partyCancelledByHost(challenge.challengerName),
+        _ => S.challengeCancelledBy(challenge.challengerName),
+      };
     } else {
       message = null; // Expired: the countdown already showed it
     }
@@ -134,6 +136,11 @@ class _IncomingChallengeDialogState
           ),
           const SizedBox(height: 8),
           Text(isParty ? S.invitedToParty : S.wantsToPlay),
+          const SizedBox(height: 4),
+          Text(
+            S.gameLanguage(widget.challenge.dictionary),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
 
           const SizedBox(height: 24),
 

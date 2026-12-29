@@ -1,8 +1,7 @@
 #!/bin/bash
 # Builds the Android app and uploads it to Google Drive.
 #
-#   ./scripts/android-to-drive.sh            English
-#   ./scripts/android-to-drive.sh greek      Greek
+#   ./scripts/android-to-drive.sh
 #
 # One-time setup, which only gives access to files that rclone creates:
 #   brew install rclone
@@ -13,13 +12,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-dictionary="${1:-english}"
+name="call-my-word.apk"
 remote="${DRIVE_REMOTE:-gdrive}"
-case "$dictionary" in
-  english) name="call-my-word.apk" ;;
-  greek) name="call-my-word-greek.apk" ;;
-  *) echo "Use: $0 [english|greek]" >&2; exit 1 ;;
-esac
 
 # Check before the slow part
 if ! command -v rclone >/dev/null; then
@@ -41,7 +35,6 @@ export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.java.home=$java21"
 build_number="$(date +%y%m%d%H)"
 flutter build apk --release \
   --build-number="$build_number" \
-  --dart-define=DICTIONARY="$dictionary" \
   --dart-define=TEST_ADS=true
 
 target="$remote:CallMyWord/$name"
