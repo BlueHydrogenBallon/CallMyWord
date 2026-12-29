@@ -26,7 +26,8 @@
  *
  * Options (environment variables):
  *   APP_URL=http://localhost:5000   app address (default http://localhost:3000)
- *   PASSWORD=...                    password of the three accounts (required)
+ *   PASSWORD=...                    password of the three accounts (required;
+ *                                   read from e2e/.env, which git ignores)
  *
  * Press Ctrl+C when you are done.
  */
@@ -35,12 +36,15 @@ const path = require('path');
 const fs = require('fs');
 const { chromium } = require('playwright');
 
+// e2e/.env holds PASSWORD. It is ignored by git: the repository is public.
+const ENV_FILE = path.join(__dirname, '..', '.env');
+if (fs.existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
-// Not kept in the repository, which is public
 const PASSWORD = process.env.PASSWORD;
 if (!PASSWORD) {
-  console.error('Set PASSWORD to the password of the three test accounts, e.g.:');
-  console.error('  PASSWORD=... npm run three-players');
+  console.error('Put the password of the three test accounts in e2e/.env:');
+  console.error('  PASSWORD=...');
   process.exit(1);
 }
 

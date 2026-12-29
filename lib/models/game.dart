@@ -43,10 +43,10 @@ enum GameStatus {
 }
 
 /// Whole seconds until [deadline], rounded up, never below 0.
-int secondsUntil(DateTime deadline) {
-  final ms = deadline.difference(DateTime.now()).inMilliseconds;
-  return ms > 0 ? (ms / 1000).ceil() : 0;
-}
+int secondsUntil(DateTime deadline) =>
+    _wholeSeconds(deadline.difference(DateTime.now()).inMilliseconds);
+
+int _wholeSeconds(int ms) => ms > 0 ? (ms / 1000).ceil() : 0;
 
 Map<String, DateTime> _parseDeadlines(dynamic data) => {
       for (final entry in (data as Map<String, dynamic>? ?? {}).entries)
@@ -379,17 +379,19 @@ class ChallengeHistoryEntry {
   }
 }
 
+/// How long a player can be away in total, over the whole game. Matches
+/// REJOIN_ALLOWANCE_MS in functions/src/utils/away.ts.
+const kRejoinAllowance = Duration(seconds: 30);
+
 /// The latest time a player's turn ran out
 class TurnTimeout {
   final String playerId;
   final String playerName;
-  final int pointsAwarded; // To each opponent
   final DateTime timestamp;
 
   const TurnTimeout({
     required this.playerId,
     required this.playerName,
-    required this.pointsAwarded,
     required this.timestamp,
   });
 
@@ -397,7 +399,6 @@ class TurnTimeout {
     return TurnTimeout(
       playerId: map['playerId'] ?? '',
       playerName: map['playerName'] ?? 'Unknown',
-      pointsAwarded: map['pointsAwarded'] ?? 0,
       timestamp: (map['timestamp'] as Timestamp?)?.toDate() ?? DateTime(0),
     );
   }
@@ -459,6 +460,8 @@ class Game {
   /// Away players who ran out of time instead of leaving
   final Set<String> timedOutPlayers;
   final TurnTimeout? lastTurnTimeout;
+  /// What is left of [kRejoinAllowance], for players who have used some of it
+  final Map<String, int> rejoinMsLeft;
   final GameSettings settings;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -486,6 +489,7 @@ class Game {
     this.awayPlayers = const {},
     this.timedOutPlayers = const {},
     this.lastTurnTimeout,
+    this.rejoinMsLeft = const {},
     required this.settings,
     required this.createdAt,
     required this.updatedAt,
@@ -555,6 +559,11 @@ class Game {
       lastTurnTimeout: data['lastTurnTimeout'] != null
           ? TurnTimeout.fromMap(data['lastTurnTimeout'])
           : null,
+      rejoinMsLeft: {
+        for (final entry
+            in (data['rejoinMsLeft'] as Map<String, dynamic>? ?? {}).entries)
+          entry.key: (entry.value as num).toInt(),
+      },
       settings: GameSettings.fromMap(data['settings'] ?? {}),
       createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       updatedAt: (data['updatedAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
@@ -589,6 +598,10 @@ class Game {
 
   /// Check if a player is out of the game
   bool isOut(String playerId) => players[playerId]?.isEliminated ?? false;
+
+  /// Seconds a player would have to come back if they left now
+  int rejoinSecondsLeft(String playerId) => _wholeSeconds(
+      rejoinMsLeft[playerId] ?? kRejoinAllowance.inMilliseconds);
 
   /// Whether the time to respond to a challenge or word call ran out at least
   /// a second ago. It is on hold for players who are away.
@@ -637,8 +650,11 @@ class Game {
     return pendingChallenge?.challengerId == playerId;
   }
 
-  /// Check if word is long enough to challenge
-  bool get canChallenge => currentWord.length >= 2;
+  /// Check if a player can challenge the word: it is long enough, and the last
+  /// letter is not their own (they play twice in a row if the others are away)
+  bool canChallenge(String playerId) =>
+      currentWord.length >= 2 &&
+      !(lastAction?.type == 'add_letter' && lastAction?.playerId == playerId);
 
   /// Check if a specific player won
   bool didPlayerWin(String playerId) => winnerId == playerId;

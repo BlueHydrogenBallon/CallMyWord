@@ -27,9 +27,8 @@ test("the countdown starts at once and the others keep playing", async () => {
   assert.equal(secondsLeft(game().turnDeadline), 60);
 
   await call("submitMove", G, { letter: "P" });
-  assert.equal(onTurn(), K);
-  assert.equal(game().turnDeadline, null, "the game waits for Kostas");
-  await assert.rejects(call("submitMove", K, { letter: "U" }), /You left/);
+  assert.equal(onTurn(), P, "Kostas is skipped");
+  assert.equal(secondsLeft(game().turnDeadline), 60);
 });
 
 test("two away players have their own countdowns", async () => {
@@ -64,13 +63,24 @@ test("out before their turn: the current turn is not interrupted", async () => {
   assert.equal(onTurn(), P, "Kostas is skipped");
 });
 
-test("out on their own turn: the next player gets the turn", async () => {
-  newGame([P, G, K], { ...COMP, currentPlayerIndex: 2 });
+test("leaving on your own turn passes it on at once", async () => {
+  newGame([P, G, K], {
+    ...COMP, currentPlayerIndex: 2, turnDeadline: inSeconds(20),
+  });
   await call("abandonGame", K);
-  assert.equal(secondsLeft(game().turnDeadline), 60, "the turn clock runs on");
-  assert.equal(secondsLeft(game().awayPlayers[K].rejoinDeadline), 30);
-  await runOut(K, P);
   assert.deepEqual([game().currentWord, game().wordPot, onTurn()], ["COMP", 10, P]);
+  assert.equal(secondsLeft(game().turnDeadline), 60);
+  assert.equal(secondsLeft(game().awayPlayers[K].rejoinDeadline), 30);
+  const deadline = game().turnDeadline;
+  await runOut(K, P);
+  assert.equal(onTurn(), P);
+  assert.equal(game().turnDeadline.toMillis(), deadline.toMillis());
+});
+
+test("declining on your own turn passes it on", async () => {
+  newGame([P, G, K], COMP);
+  await call("abandonGame", P, { decline: true });
+  assert.equal(onTurn(), G);
   assert.equal(secondsLeft(game().turnDeadline), 60);
 });
 
@@ -156,8 +166,8 @@ test("a challenge carries on when the challenger leaves", async () => {
   await call("abandonGame", K);
   await call("respondToChallenge", G, { claimedWord: "COMPUTER" });
   assert.equal(game().players[G].score, 14);
-  assert.equal(onTurn(), K);
-  assert.equal(game().turnDeadline, null);
+  assert.equal(onTurn(), P, "Kostas lost the round, but is not there to start");
+  assert.equal(secondsLeft(game().turnDeadline), 75);
 });
 
 test("a voter who does not come back passes", async () => {
@@ -233,44 +243,78 @@ test("the scheduler settles countdowns nobody is watching", async () => {
 const timePasses = (seconds, id) => {
   const earlier = (t) => Timestamp.fromMillis(t.toMillis() - seconds * 1000);
   game().turnDeadline = earlier(game().turnDeadline);
-  game().awayPlayers[id].rejoinDeadline = earlier(game().awayPlayers[id].rejoinDeadline);
+  const away = game().awayPlayers[id];
+  away.rejoinDeadline = earlier(away.rejoinDeadline);
+  away.awaySince = earlier(away.awaySince);
 };
 
-test("the turn clock runs on while the player is away", async () => {
-  newGame([P, G], { turnDeadline: inSeconds(45) });
-  await call("abandonGame", P);
-  assert.equal(secondsLeft(game().awayPlayers[P].rejoinDeadline), 30);
-  timePasses(20, P);
-  await call("rejoinGame", P);
-  assert.equal(secondsLeft(game().turnDeadline), 25);
-  assert.deepEqual(game().awayPlayers, {});
-});
+test("the 30 seconds are shared by leaving, losing contact and timeouts", async () => {
+  newGame([P, G, K], { turnDeadline: inSeconds(200) });
+  const countdown = () => secondsLeft(game().awayPlayers[K].rejoinDeadline);
+  await call("abandonGame", K);
+  timePasses(5, K);
+  await call("rejoinGame", K);
 
-test("left with less than 30s on the turn: that long to come back", async () => {
-  newGame([P, G, K], { turnDeadline: inSeconds(20) });
-  await call("abandonGame", P);
-  assert.equal(secondsLeft(game().awayPlayers[P].rejoinDeadline), 20);
-  assert.equal(secondsLeft(game().turnDeadline), 20);
+  setLastSeen(K, Date.now() - 15_500);
+  await call("reportMissingPlayer", G, { playerId: K });
+  assert.equal(countdown(), 25);
+  timePasses(3, K);
+  await call("rejoinGame", K);
 
-  // Both run out together: out of the game, not a turn timeout
-  timePasses(21.5, P);
-  game().nextAwayDeadline = game().awayPlayers[P].rejoinDeadline;
+  game().currentPlayerIndex = 2;
+  game().turnDeadline = inSeconds(-1.1);
   await call("claimTurnTimeout", G);
-  assert.deepEqual([game().players[G].score, game().players[K].score], [0, 0]);
-  await assert.rejects(call("rejoinGame", P), /expired/);
-  await call("resolveAwayPlayers", G);
-  assert.equal(game().players[P].isEliminated, true);
-  assert.equal(onTurn(), G);
-  assert.equal(secondsLeft(game().turnDeadline), 60);
+  assert.equal(countdown(), 22);
+  timePasses(12, K);
+  await call("rejoinGame", K);
+  await call("abandonGame", K);
+  assert.equal(countdown(), 10);
+
+  await call("abandonGame", G);
+  assert.equal(secondsLeft(game().awayPlayers[G].rejoinDeadline), 30, "each their own");
 });
 
-test("the turn arrived while away: a full turn on return", async () => {
+test("a player who was away before the update keeps what is left", async () => {
+  newGame([P, G, K]);
+  await call("abandonGame", K);
+  delete game().awayPlayers[K].awaySince;
+  game().awayPlayers[K].rejoinDeadline = inSeconds(12);
+  await call("rejoinGame", K);
+  assert.equal(Math.round(game().rejoinMsLeft[K] / 1000), 12);
+});
+
+/** What is left of a player's time to come back, in seconds. */
+const allowance = (id) => Math.round(game().rejoinMsLeft[id] / 1000);
+
+test("losing a turn while away costs at least 10 seconds", async () => {
   newGame([P, G, K], { currentPlayerIndex: 1 });
   await call("abandonGame", K);
   await call("submitMove", G, { letter: "C" });
+  assert.equal(onTurn(), P);
   await call("rejoinGame", K);
-  assert.equal(onTurn(), K);
+  assert.equal(allowance(K), 20, "skipped");
+  await call("abandonGame", P);
+  await call("rejoinGame", P);
+  assert.equal(allowance(P), 20, "left on their own turn");
+
+  // It is Giannis's turn, so Kostas misses nothing
+  assert.equal(onTurn(), G);
+  await call("abandonGame", K);
+  await call("rejoinGame", K);
+  assert.equal(allowance(K), 20);
+});
+
+test("two players: the turn arrived while away: a full turn on return", async () => {
+  newGame([P, G], { currentPlayerIndex: 1 });
+  await call("abandonGame", P);
+  await call("submitMove", G, { letter: "C" });
+  assert.equal(onTurn(), P);
+  assert.equal(game().turnDeadline, null);
+  await assert.rejects(call("submitMove", P, { letter: "O" }), /You left/);
+  await call("rejoinGame", P);
+  assert.equal(onTurn(), P);
   assert.equal(secondsLeft(game().turnDeadline), 60);
+  assert.equal(allowance(P), 30, "no turn was lost");
 });
 
 test("coming back does not touch someone else's turn clock", async () => {
@@ -301,12 +345,27 @@ test("a responder gets back the time they had, other responses stay", async () =
   assert.equal(game().pendingWordCall.responderVotes[G].type, "accept");
 });
 
-test("a word called while away: full time to respond on return", async () => {
+test("a word call does not wait for a player who was already away", async () => {
   newGame([P, G, K], COMP);
-  await call("abandonGame", K);
+  await call("abandonGame", G);
   await call("callWord", P, { calledWord: "COMPARE" });
-  await call("rejoinGame", K);
-  assert.equal(secondsLeft(game().pendingWordCall.playerDeadlines[K]), 30);
+  assert.deepEqual(game().pendingWordCall.allResponderIds, [K]);
+  assert.equal(game().pendingWordCall.responderId, K);
+  await call("rejoinGame", G);
+  await assert.rejects(
+    call("respondToWordCall", G, { responseType: "accept" }),
+    /not the responder/
+  );
+  await call("respondToWordCall", K, { responseType: "accept" });
+  assert.equal(game().players[P].score, 13);
+});
+
+test("nobody else there: a word call waits, with full time on return", async () => {
+  newGame([P, G], COMP);
+  await call("abandonGame", G);
+  await call("callWord", P, { calledWord: "COMPARE" });
+  await call("rejoinGame", G);
+  assert.equal(secondsLeft(game().pendingWordCall.playerDeadlines[G]), 30);
 });
 
 test("one of two players comes back, the other countdown goes on", async () => {

@@ -50,6 +50,34 @@ class S {
   static String get close => kIsGreek ? 'Κλείσιμο' : 'Close';
   static String errorMsg(String e) => kIsGreek ? 'Σφάλμα: $e' : 'Error: $e';
 
+  // ─── About Screen ─────────────────────────────────────────────────────────
+
+  static String get wordSources =>
+      kIsGreek ? 'Λέξεις και ορισμοί' : 'Words and definitions';
+  static String get greekWords => kIsGreek ? 'Ελληνικά' : 'Greek';
+  static String get englishWords => kIsGreek ? 'Αγγλικά' : 'English';
+  static String get wiktionaryCredit => kIsGreek
+      ? 'Από τους συντάκτες του Βικιλεξικού, με άδεια CC BY-SA 4.0. '
+          'Οι ορισμοί έχουν συντομευτεί και τροποποιηθεί.'
+      : 'By the contributors of Greek Wiktionary, under CC BY-SA 4.0. '
+          'Definitions have been shortened and edited.';
+  static String get wordNetCredit => kIsGreek
+      ? 'Ορισμοί από το WordNet 3.1, © 2011 Princeton University. '
+          'Λέξεις από τη λίστα ENABLE (κοινό κτήμα).'
+      : 'Definitions from WordNet 3.1, © 2011 Princeton University. '
+          'Words from the ENABLE list (public domain).';
+  static String get wordFilterCredit => kIsGreek
+      ? 'Φίλτρο ακατάλληλων λέξεων βασισμένο στη λίστα LDNOOBW, '
+          'με άδεια CC BY 4.0, τροποποιημένη.'
+      : 'Offensive-word filter based on the LDNOOBW list, '
+          'under CC BY 4.0, modified.';
+  static String get licenseCcBySa =>
+      kIsGreek ? 'Άδεια CC BY-SA 4.0' : 'CC BY-SA 4.0 licence';
+  static String get licenseCcBy =>
+      kIsGreek ? 'Άδεια CC BY 4.0' : 'CC BY 4.0 licence';
+  static String get licenses =>
+      kIsGreek ? 'Άδειες λογισμικού και λεξικών' : 'Software and word list licences';
+
   // ─── Home Screen ──────────────────────────────────────────────────────────
 
   static String get appSubtitle =>
@@ -62,6 +90,7 @@ class S {
       kIsGreek ? 'Ομαδικό Παιχνίδι' : 'Multiplayer Party';
   static String get howToPlay =>
       kIsGreek ? 'Πώς να Παίξεις' : 'How to Play';
+  static String get about => kIsGreek ? 'Σχετικά' : 'About';
   static String get gotIt => kIsGreek ? 'Το κατάλαβα!' : 'Got it!';
   static String get upgradeAccount =>
       kIsGreek ? 'Αναβάθμιση Λογαριασμού' : 'Upgrade Account';
@@ -126,16 +155,13 @@ class S {
   static String get continueWord =>
       kIsGreek ? 'Συνέχεια' : 'Continue';
   static String get acceptWord => kIsGreek ? 'Αποδοχή' : 'Accept';
-  static String enterLongerWordStartingWith(
+  static String enterOtherWordStartingWith(
           String fragment, String calledWord) =>
       kIsGreek
-          ? 'Πληκτρολόγησε έγκυρη λέξη που ξεκινά με "$fragment" και είναι μεγαλύτερη από "$calledWord":'
-          : 'Enter a valid word starting with "$fragment", longer than "$calledWord":';
+          ? 'Πληκτρολόγησε έγκυρη λέξη που ξεκινά με "$fragment" και είναι διαφορετική από "$calledWord":'
+          : 'Enter a valid word starting with "$fragment", other than "$calledWord":';
   static String wordHintContinuation(String f) =>
       kIsGreek ? 'π.χ., $fΩΝΑ' : 'e.g., ${f}FYING';
-  static String mustBeLongerThan(String word) => kIsGreek
-      ? 'Πρέπει να είναι μεγαλύτερη από "$word" για να κερδίσεις!'
-      : 'Must be longer than "$word" to win!';
   static String mustHaveHigherValueThan(String word, int pts) => kIsGreek
       ? 'Πρέπει να έχει περισσότερους πόντους από "$word" ($pts pts) για να κερδίσεις!'
       : 'Must have higher value than "$word" ($pts pts) to win!';
@@ -151,8 +177,8 @@ class S {
   static String get leaveGame =>
       kIsGreek ? 'Έξοδος από το Παιχνίδι;' : 'Leave Game?';
   static String leaveGameConfirm(int s, {required bool onTurn}) => kIsGreek
-      ? '${onTurn ? 'Ο χρόνος της σειράς σου συνεχίζει να τρέχει. ' : ''}Θα έχεις $s δευτερόλεπτα για να επιστρέψεις. Μετά, βγαίνεις από το παιχνίδι.'
-      : '${onTurn ? 'Your turn clock keeps running. ' : ''}You will have $s seconds to come back. After that, you are out of the game.';
+      ? '${onTurn ? 'Θα χάσεις τη σειρά σου. ' : ''}Θα έχεις $s δευτερόλεπτα για να επιστρέψεις. Μετά, βγαίνεις από το παιχνίδι.'
+      : '${onTurn ? 'You will lose your turn. ' : ''}You will have $s seconds to come back. After that, you are out of the game.';
   static String get stay => kIsGreek ? 'Μείνε' : 'Stay';
   static String get leave => kIsGreek ? 'Έξοδος' : 'Leave';
   static String get potWon =>
@@ -224,17 +250,20 @@ class S {
       : 'Next round will begin in $n sec';
   static String get waitingForAwayPlayer =>
       kIsGreek ? 'Αναμονή για παίκτη' : 'Waiting for player';
-  static String turnTimedOutYou(int pts) => kIsGreek
-      ? 'Τέλος χρόνου! Κάθε αντίπαλος παίρνει +$pts'
-      : 'Time ran out! Each opponent gets +$pts';
-  static String turnTimedOut(String name, int pts) => kIsGreek
-      ? 'Τέλος χρόνου για $name: παίρνεις +$pts'
-      : '$name ran out of time: you get +$pts';
+  static String turnTimeLeft(int seconds) => kIsGreek
+      ? 'Απομένουν $seconds δευτερόλεπτα'
+      : '$seconds seconds left in this turn';
+  static String get turnTimedOutYou => kIsGreek
+      ? 'Τέλος χρόνου! Έχασες τη σειρά σου.'
+      : 'Time ran out! You lost your turn.';
+  static String turnTimedOut(String name) => kIsGreek
+      ? 'Τέλος χρόνου για $name: η σειρά χάνεται.'
+      : '$name ran out of time and lost their turn.';
   static String get stillThereTitle =>
       kIsGreek ? 'Είσαι ακόμα εδώ;' : 'Are you still there?';
   static String get stillThereBody => kIsGreek
-      ? 'Ο χρόνος σου τελείωσε δύο φορές. Επίστρεψε, αλλιώς βγαίνεις από το παιχνίδι.'
-      : 'Your time ran out twice. Come back, or you are out of the game.';
+      ? 'Ο χρόνος σου τελείωσε και έχασες τη σειρά σου. Επίστρεψε, αλλιώς βγαίνεις από το παιχνίδι.'
+      : 'Your time ran out, so you lost your turn. Come back, or you are out of the game.';
   static String get imBack => kIsGreek ? 'Επέστρεψα' : "I'm back";
   static String playerIsOut(String name) =>
       kIsGreek ? '$name: εκτός παιχνιδιού' : '$name is out';
@@ -518,14 +547,14 @@ class S {
       ? 'Πληκτρολόγησε τη λέξη που χτίζεις'
       : 'Enter the complete word you were building';
   static String get opponentCanRespond => kIsGreek
-      ? 'Ο αντίπαλός σου μπορεί:\n• Να συνεχίσει με μεγαλύτερη λέξη\n• Να προκαλέσει αν πιστεύει ότι είναι άκυρη\n• Να αποδεχτεί και να σε αφήσει να κερδίσεις'
-      : 'Your opponent can:\n• Continue with a longer word\n• Challenge if they think it\'s invalid\n• Accept and let you win the pot';
+      ? 'Ο αντίπαλός σου μπορεί:\n• Να συνεχίσει με άλλη λέξη από τα ίδια γράμματα\n• Να προκαλέσει αν πιστεύει ότι είναι άκυρη\n• Να αποδεχτεί και να σε αφήσει να κερδίσεις'
+      : 'Your opponent can:\n• Continue the letters with another word\n• Challenge if they think it\'s invalid\n• Accept and let you win the pot';
 
   // ─── Call Word Response Dialog ────────────────────────────────────────────
 
-  static String get typeALongerValidWord => kIsGreek
-      ? 'Πληκτρολόγησε μεγαλύτερη έγκυρη λέξη'
-      : 'Type a longer valid word to win';
+  static String get typeAnotherValidWord => kIsGreek
+      ? 'Πληκτρολόγησε άλλη έγκυρη λέξη'
+      : 'Type another valid word to win';
   static String get disputeDescription => kIsGreek
       ? 'Αμφισβήτηση - πιστεύεις ότι δεν είναι πραγματική λέξη'
       : "Dispute - you think it's not a real word";
@@ -538,6 +567,9 @@ class S {
   static String wordMustBeLongerThan(String word) => kIsGreek
       ? 'Η λέξη πρέπει να είναι μεγαλύτερη από "$word"'
       : 'Word must be longer than "$word"';
+  static String wordMustDifferFrom(String word) => kIsGreek
+      ? 'Η λέξη πρέπει να είναι διαφορετική από "$word"'
+      : 'Word must be different from "$word"';
 
   // ─── Profile Screen ─────────────────────────────────────────────────────
 

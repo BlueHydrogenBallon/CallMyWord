@@ -16,6 +16,7 @@ import '../providers/presence_provider.dart';
 import '../services/game_service.dart';
 import '../services/user_service.dart';
 import '../widgets/incoming_challenge_dialog.dart';
+import 'about_screen.dart';
 import 'auth_screen.dart';
 import 'friends_screen.dart';
 import 'game_screen.dart';
@@ -323,7 +324,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       // Banner ad intentionally omitted from home screen —
                       // the AdWidget PlatformView intercepts all Flutter touch
                       // events on Android. Ads are shown between games instead.
-                      const SizedBox.shrink(),
+                      const AboutLink(),
                     ],
                   ),
                 ),

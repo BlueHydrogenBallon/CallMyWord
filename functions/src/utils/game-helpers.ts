@@ -2,27 +2,6 @@ import { Timestamp } from "firebase-admin/firestore";
 import { Game, GameSettings, Player } from "../types";
 
 /**
- * Get the next player index, skipping eliminated players
- */
-export function getNextPlayerIndex(
-  playerIds: string[],
-  players: Record<string, Player>,
-  currentIndex: number
-): number {
-  const playerCount = playerIds.length;
-  let nextIndex = (currentIndex + 1) % playerCount;
-
-  // Skip eliminated players
-  let attempts = 0;
-  while (players[playerIds[nextIndex]].isEliminated && attempts < playerCount) {
-    nextIndex = (nextIndex + 1) % playerCount;
-    attempts++;
-  }
-
-  return nextIndex;
-}
-
-/**
  * Get the previous player index (who made the last move), skipping eliminated players
  */
 export function getPreviousPlayerIndex(
@@ -126,13 +105,13 @@ export function createPlayerState(
  */
 export function createGameFromLobby(
   lobbyId: string,
-  playerIds: string[],
+  joinedPlayerIds: string[],
   playerNames: Record<string, string>,
   settings: GameSettings = getDefaultGameSettings()
 ): Omit<Game, "createdAt" | "updatedAt"> {
   // Build players map
   const players: Record<string, Player> = {};
-  playerIds.forEach((playerId, index) => {
+  joinedPlayerIds.forEach((playerId, index) => {
     players[playerId] = createPlayerState(
       playerNames[playerId],
       index,
@@ -140,8 +119,13 @@ export function createGameFromLobby(
     );
   });
 
-  // Randomly select who goes first
-  const firstPlayerIndex = Math.floor(Math.random() * playerIds.length);
+  // Randomly select who goes first. The list starts with them, so that the app
+  // can show the players in the order they play.
+  const first = Math.floor(Math.random() * joinedPlayerIds.length);
+  const playerIds = [
+    ...joinedPlayerIds.slice(first),
+    ...joinedPlayerIds.slice(0, first),
+  ];
 
   return {
     lobbyId,
@@ -149,7 +133,7 @@ export function createGameFromLobby(
     players,
     currentWord: "",
     wordPot: 0,
-    currentPlayerIndex: firstPlayerIndex,
+    currentPlayerIndex: 0,
     turnNumber: 0,
     wordTurnNumber: 1,
     turnDeadline: calculateTurnDeadline(settings),

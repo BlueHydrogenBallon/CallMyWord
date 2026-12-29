@@ -12,6 +12,7 @@
     "logs": "firebase functions:log",
     "lint": "eslint --ext .ts src/",
     "lint:fix": "eslint --ext .ts src/ --fix",
+    "build-words": "node --experimental-strip-types src/scripts/build-words.ts",
     "update-descriptions": "node --experimental-strip-types src/scripts/update-greek-descriptions.ts"
   },
   "engines": {

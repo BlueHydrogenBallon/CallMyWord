@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import 'app.dart';
+import 'config/word_list_licenses.dart';
 import 'firebase_options.dart';
 import 'services/ad_service.dart';
 
@@ -17,6 +18,7 @@ const bool useEmulators = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerWordListLicenses();
 
   // Initialize Firebase
   await Firebase.initializeApp(

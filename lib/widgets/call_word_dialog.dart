@@ -114,7 +114,7 @@ class _CallWordDialogState extends State<CallWordDialog> {
           const SizedBox(height: 16),
           Text(
             'Your opponent can:\n'
-            '• Continue with a longer word\n'
+            '• Continue the letters with another word\n'
             '• Challenge if they think it\'s invalid\n'
             '• Accept and let you win the pot',
             style: TextStyle(
