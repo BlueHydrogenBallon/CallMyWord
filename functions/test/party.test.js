@@ -4,7 +4,7 @@
 const { test, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { Timestamp } = require("firebase-admin/firestore");
-const { docs, party, reset } = require("./fake-firebase");
+const { docs, inSeconds, party, reset, secondsLeft } = require("./fake-firebase");
 
 const HOST = "petros";
 const FRIENDS = ["giannis", "kostas", "maria"];
@@ -72,23 +72,60 @@ test("the game does not start with fewer than 3 players", async () => {
   assert.equal(inviteOf("giannis").status, "expired", "no longer waited for");
 });
 
-test("the party is cancelled once 3 players can no longer be reached", async () => {
+test("after a decline the host can play with the one friend left", async () => {
+  const lobbyId = await create(["giannis", "kostas"]);
+  await accept(lobbyId, "kostas");
+  await decline("giannis");
+  assert.equal(lobby().status, "waiting");
+  assert.equal(lobby().guestOut.playerId, "giannis");
+  assert.equal(secondsLeft(lobby().guestOut.deadline), 15);
+
+  await run("startPartyGame", HOST, { lobbyId });
+  assert.equal(lobby().status, "started");
+  assert.deepEqual(docs()[`games/${lobby().gameId}`].playerIds.sort(), ["kostas", HOST]);
+});
+
+test("the host can go on waiting for friends who have not answered", async () => {
   const lobbyId = await create();
   await accept(lobbyId, "kostas");
   await decline("giannis");
-  assert.equal(lobby().status, "waiting", "maria can still make it 3");
+  await assert.rejects(run("continueParty", "kostas", { lobbyId }), /Only the host/);
+  await run("continueParty", HOST, { lobbyId });
+  assert.equal(lobby().guestOut, null);
+
+  await run("endUndecidedParty", HOST, { lobbyId });
+  assert.equal(lobby().status, "waiting", "the host has decided");
 
   await decline("maria");
-  assert.equal(lobby().status, "cancelled");
-  assert.equal(lobby().cancelReason, "not_enough_players");
+  assert.equal(lobby().guestOut.playerId, "maria", "asked again");
 });
 
-test("an unanswered invite is cancelled along with the party", async () => {
+test("the party ends if the host does not decide in 15 seconds", async () => {
+  const lobbyId = await create();
+  await accept(lobbyId, "kostas");
+  await decline("giannis");
+  await run("endUndecidedParty", "kostas", { lobbyId });
+  assert.equal(lobby().status, "waiting", "there is time left");
+
+  lobby().guestOut.deadline = inSeconds(-1);
+  await run("endUndecidedParty", "giannis", { lobbyId });
+  assert.equal(lobby().status, "waiting", "giannis is not in the party");
+
+  await run("endUndecidedParty", "kostas", { lobbyId });
+  assert.equal(lobby().status, "cancelled");
+  assert.equal(lobby().cancelReason, "no_decision");
+  assert.equal(inviteOf("maria").status, "cancelled");
+  assert.equal(inviteOf("maria").cancelReason, "no_decision");
+});
+
+test("the party is cancelled once everyone has declined", async () => {
   await create(["giannis", "kostas"]);
   await decline("giannis");
+  assert.equal(lobby().status, "waiting", "kostas can still play");
+
+  await decline("kostas");
   assert.equal(lobby().status, "cancelled");
-  assert.equal(inviteOf("kostas").status, "cancelled");
-  assert.equal(inviteOf("kostas").cancelReason, "not_enough_players");
+  assert.equal(lobby().cancelReason, "not_enough_players");
 });
 
 test("an invite that runs out counts as declined", async () => {
@@ -103,7 +140,7 @@ test("an invite that runs out counts as declined", async () => {
   assert.deepEqual(answers(), { giannis: "expired", kostas: "accepted", maria: "accepted" });
 });
 
-test("a guest who leaves frees their place, and may end the party", async () => {
+test("a guest who leaves frees their place, and the host decides", async () => {
   const lobbyId = await create(["giannis", "kostas"]);
   await accept(lobbyId, "giannis");
   await accept(lobbyId, "kostas");
@@ -111,8 +148,8 @@ test("a guest who leaves frees their place, and may end the party", async () => 
 
   assert.deepEqual(lobby().playerIds, [HOST, "giannis"]);
   assert.equal(lobby().invites.kostas.status, "left");
-  assert.equal(lobby().status, "cancelled");
-  assert.equal(lobby().cancelReason, "not_enough_players");
+  assert.equal(lobby().status, "waiting");
+  assert.equal(lobby().guestOut.playerId, "kostas");
 });
 
 test("the host cancelling tells every invited friend", async () => {

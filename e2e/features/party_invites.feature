@@ -1,7 +1,8 @@
 Feature: Invite friends to a multiplayer party
-  A party game needs at least 3 players: the host and two friends who accept.
-  Friends who decline, don't answer in time or leave don't stop the others
-  from playing, as long as 3 players can still be reached.
+  A party is for the host and at least two invited friends. When a friend
+  declines, doesn't answer in time or leaves, everyone in the party sees it,
+  and the host has 15 seconds to choose between playing with the rest, even if
+  only one friend is left, and returning everyone to the home screen.
 
   Background:
     Given Petros, Giannis, Kostas and Maria are friends and online
@@ -19,7 +20,6 @@ Feature: Invite friends to a multiplayer party
     Then Petros sees that Giannis declined
     And Petros sees that Kostas accepted
     And Petros sees that Maria has not answered yet
-    And Petros cannot start the game yet
 
   Scenario: The party goes on without a friend who declines
     Given Petros has invited Giannis, Kostas and Maria to a party
@@ -42,19 +42,52 @@ Feature: Invite friends to a multiplayer party
     Then the game starts with Petros, Kostas and Maria
     And Giannis's invitation is no longer open
 
-  Scenario: The party is cancelled when 3 players can no longer be reached
+  Scenario: Petros plays with the rest after a friend declines
     Given Petros has invited Giannis and Kostas to a party
     And Kostas has accepted
     When Giannis declines
+    Then Petros and Kostas see that Giannis declined
+    And Petros can choose to play with the rest or return to the home screen
+    And a 15 second countdown is next to the button to return to the home screen
+    When Petros chooses to play with the rest
+    Then the game starts with Petros and Kostas
+
+  Scenario: Petros continues while a friend has not answered yet
+    Given Petros has invited Giannis, Kostas and Maria to a party
+    And Kostas has accepted
+    When Giannis declines
+    And Petros chooses to continue with the rest
+    Then the countdown stops
+    And the party waits for Maria
+    And Petros can start the game without waiting for Maria
+
+  Scenario: Petros returns everyone to the home screen after a decline
+    Given Petros has invited Giannis and Kostas to a party
+    And Kostas has accepted
+    And Giannis has declined
+    When Petros chooses to return to the home screen
+    Then Petros and Kostas return to the home screen
+
+  Scenario: Petros does not choose in time after a decline
+    Given Petros has invited Giannis and Kostas to a party
+    And Kostas has accepted
+    And Giannis has declined
+    When the 15 second countdown reaches zero
+    Then Petros and Kostas return to the home screen
+    And they are told that the time to decide ran out
+
+  Scenario: The party is cancelled when every friend has declined
+    Given Petros has invited Giannis and Kostas to a party
+    When Giannis and Kostas decline
     Then the party is cancelled
-    And Petros and Kostas are told that not enough players accepted
+    And Petros is told that not enough players accepted
 
   Scenario: A friend who leaves before the start frees their place
     Given Petros has invited Giannis, Kostas and Maria to a party
     And Giannis and Kostas have accepted
     When Kostas leaves the party
     Then Petros sees that Kostas left
-    And the party waits for Maria
+    And Petros can choose to continue with the rest or return to the home screen
 
   Scenario: The host cancels the party
     Given Petros has invited Giannis, Kostas and Maria to a party

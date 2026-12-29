@@ -58,11 +58,13 @@ class _IncomingChallengeDialogState
 
     final String? message;
     if (challenge?.status == ChallengeStatus.cancelled) {
-      message = challenge!.cancelReason == 'not_enough_players'
-          ? S.partyNotEnoughPlayers
-          : challenge.isParty
-              ? S.partyCancelledByHost(challenge.challengerName)
-              : S.challengeCancelledBy(challenge.challengerName);
+      message = switch (challenge!.cancelReason) {
+        'not_enough_players' => S.partyNotEnoughPlayers,
+        'no_decision' => S.partyNoDecision,
+        _ when challenge.isParty =>
+          S.partyCancelledByHost(challenge.challengerName),
+        _ => S.challengeCancelledBy(challenge.challengerName),
+      };
     } else {
       message = null; // Expired: the countdown already showed it
     }

@@ -68,6 +68,8 @@ export interface Lobby {
   // Party only: everyone invited, in the order they were invited, and their answers
   invitedIds?: string[];
   invites?: Record<string, PartyInvite>;
+  // Set while the host decides whether to go on without a guest
+  guestOut?: PartyGuestOut | null;
   cancelReason?: PartyCancelReason | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -80,7 +82,14 @@ export interface PartyInvite {
   status: PartyInviteStatus;
 }
 
-export type PartyCancelReason = "host_cancelled" | "not_enough_players";
+/** The latest guest to decline, not answer in time or leave. */
+export interface PartyGuestOut {
+  playerId: string;
+  // Everyone returns to the home screen if the host has not decided by then
+  deadline: Timestamp;
+}
+
+export type PartyCancelReason = "host_cancelled" | "not_enough_players" | "no_decision";
 
 // ═══════════════════════════════════════════════════════════════
 // GAME TYPES
@@ -468,5 +477,13 @@ export interface StartPartyGameResponse {
 }
 
 export interface LeavePartyLobbyRequest {
+  lobbyId: string;
+}
+
+export interface ContinuePartyRequest {
+  lobbyId: string;
+}
+
+export interface EndUndecidedPartyRequest {
   lobbyId: string;
 }

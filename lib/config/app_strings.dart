@@ -493,6 +493,29 @@ class S {
   static String get partyNotEnoughPlayers => kIsGreek
       ? 'Η ομάδα ακυρώθηκε: δεν δέχτηκαν αρκετοί παίκτες'
       : 'Party cancelled: not enough players accepted';
+  static String get partyNoDecision => kIsGreek
+      ? 'Η ομάδα ακυρώθηκε: ο χρόνος επιλογής τελείωσε'
+      : 'Party cancelled: time to decide ran out';
+  static String guestDeclined(String name) => kIsGreek
+      ? 'Ο/Η $name αρνήθηκε την πρόσκληση'
+      : '$name declined the invite';
+  static String guestDidNotAnswer(String name) => kIsGreek
+      ? 'Ο/Η $name δεν απάντησε εγκαίρως'
+      : "$name didn't answer in time";
+  static String guestLeft(String name) => kIsGreek
+      ? 'Ο/Η $name αποχώρησε από την ομάδα'
+      : '$name left the party';
+  static String playWithTheRest(int count) => kIsGreek
+      ? 'Παιχνίδι με τους υπόλοιπους ($count παίκτες)'
+      : 'Play with the rest ($count players)';
+  static String get waitForTheRest => kIsGreek
+      ? 'Συνέχεια με τους υπόλοιπους'
+      : 'Continue with the rest';
+  static String get returnToHome =>
+      kIsGreek ? 'Επιστροφή στην Αρχική' : 'Return to Home';
+  static String hostIsDeciding(String host) => kIsGreek
+      ? 'Ο/Η $host αποφασίζει αν θα συνεχίσετε. Αλλιώς επιστρέφετε στην αρχική.'
+      : '$host is deciding whether to go on. Otherwise you all return home.';
   static String playersJoined(int count, int min) => kIsGreek
       ? 'Παίκτες: $count (χρειάζονται τουλάχιστον $min)'
       : 'Players: $count (at least $min needed)';
