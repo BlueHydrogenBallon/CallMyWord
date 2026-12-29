@@ -11,6 +11,7 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'app.dart';
 import 'config/word_list_licenses.dart';
 import 'firebase_options.dart';
+import 'providers/language_provider.dart';
 import 'services/ad_service.dart';
 
 /// Set to true to use Firebase Emulators for local development
@@ -19,6 +20,7 @@ const bool useEmulators = false;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   registerWordListLicenses();
+  await loadLanguage();
 
   // Initialize Firebase
   await Firebase.initializeApp(

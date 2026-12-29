@@ -137,7 +137,7 @@ class _MatchmakingScreenState extends ConsumerState<MatchmakingScreen> {
       }
     } catch (e) {
       setState(() {
-        _error = 'Failed to cancel: $e';
+        _error = S.cancelFailed('$e');
         _isCancelling = false;
       });
     }

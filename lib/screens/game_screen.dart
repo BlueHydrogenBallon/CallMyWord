@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../config/app_config.dart';
 import '../config/app_strings.dart';
 import '../models/game.dart';
 import '../providers/auth_provider.dart';
@@ -37,6 +36,9 @@ class _GameScreenState extends ConsumerState<GameScreen>
   String? _error;
   StreamSubscription<Game?>? _gameSubscription;
   Game? _currentGame;
+
+  /// The language of this game, which may differ from the player's
+  String get _dictionary => _currentGame?.settings.dictionary ?? 'english';
   bool? _wasMyTurn;
   String? _lastChallengeId;
   String? _lastWordCallId;
@@ -584,7 +586,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
       context: context,
       builder: (context) => ChallengeDialog(
         // The one who has to prove the word: whoever added the last letter
-        opponentName: game.lastAction?.playerName ?? 'Opponent',
+        opponentName: game.lastAction?.playerName ?? S.opponent,
         currentWord: game.currentWord,
       ),
     );
@@ -697,7 +699,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     // Validate: must start with current fragment
     if (!calledWord.startsWith(fragment)) {
       setState(() {
-        _callWordError = 'Word must start with "$fragment"';
+        _callWordError = S.wordMustStartWith(fragment);
       });
       return;
     }
@@ -705,7 +707,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     // Validate: must be longer than fragment
     if (calledWord.length <= fragment.length) {
       setState(() {
-        _callWordError = 'Enter the complete word you were building';
+        _callWordError = S.enterCompleteWordError;
       });
       return;
     }
@@ -921,7 +923,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
   Future<void> _fetchDefinition(String word) async {
     try {
-      final definition = await DictionaryService.lookup(word, isGreek: kIsGreek);
+      final definition = await DictionaryService.lookup(word, isGreek: _dictionary == 'greek');
       if (mounted) setState(() => _potDefinition = definition ?? '');
     } catch (_) {
       if (mounted) setState(() => _potDefinition = '');
@@ -1117,7 +1119,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     // Show keyboard for challenged player to type their word
                     if (isChallenged)
                       GameKeyboard(
-                        language: kDictionary,
+                        language: game.settings.dictionary,
                         onLetterPressed: (letter, _) {
                           // Append letter to challenge word controller
                           final currentText = _challengeWordController.text;
@@ -1150,7 +1152,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                     // Show keyboard for responder when entering continuation word
                     if (userId != null && game.isWordCallResponder(userId) && _showContinueInput)
                       GameKeyboard(
-                        language: kDictionary,
+                        language: game.settings.dictionary,
                         onLetterPressed: (letter, _) {
                           // Append letter to continuation word controller
                           final currentText = _continuationWordController.text;
@@ -1229,7 +1231,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
 
                     // Keyboard
                     GameKeyboard(
-                      language: kDictionary,
+                      language: game.settings.dictionary,
                       onLetterPressed: _showCallWordInput
                           ? (letter, _) {
                               // Append letter to call word controller
@@ -1339,11 +1341,11 @@ class _GameScreenState extends ConsumerState<GameScreen>
     final wordItems = [
       if (word != null)
         (word: word, playerName: _potWordPlayerName, isValid: _potWordValid,
-            pts: calculateWordPoints(word)),
+            pts: calculateWordPoints(word, _dictionary)),
       if (loserWord != null)
         (word: loserWord, playerName: _potLoserPlayerName,
             isValid: _potLoserWordValid ?? false,
-            pts: calculateWordPoints(loserWord)),
+            pts: calculateWordPoints(loserWord, _dictionary)),
     ]..sort((a, b) {
       if (a.isValid != b.isValid) return a.isValid ? -1 : 1;
       return b.pts.compareTo(a.pts);
@@ -1444,9 +1446,9 @@ class _GameScreenState extends ConsumerState<GameScreen>
                               ),
                             )
                           : definition.isEmpty
-                              ? const Text(
-                                  'No definition found',
-                                  style: TextStyle(
+                              ? Text(
+                                  S.noDefinition,
+                                  style: const TextStyle(
                                     fontSize: 13,
                                     color: Colors.white38,
                                     fontStyle: FontStyle.italic,
@@ -1578,7 +1580,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
           ),
           // Points column
           Text(
-            isValid ? '$points pts' : '—',
+            isValid ? S.wordPoints(points) : '—',
             style: const TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
@@ -1657,7 +1659,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
     if (game == null || userId == null) return;
     if (!game.isPlayerTurn(userId)) return;
 
-    final pts = calculateWordPoints(letter);
+    final pts = calculateWordPoints(letter, _dictionary);
     if (pts <= 0) return;
     final text = '+$pts';
 
@@ -1959,7 +1961,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
           Text(
             isChallenged
                 ? S.challengesYou(challenge.challengerName)
-                : '${challenge.challengerName} challenges ${challenge.challengedPlayerName}',
+                : S.playerChallenges(
+                    challenge.challengerName, challenge.challengedPlayerName),
             style: const TextStyle(fontSize: 13),
           ),
 
@@ -1989,7 +1992,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 }),
               ],
               decoration: InputDecoration(
-                hintText: S.wordHintChallenge,
+                hintText: S.wordHintChallenge(_dictionary),
                 errorText: _challengeError,
                 border: const OutlineInputBorder(),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2018,7 +2021,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
           if (canVoteOnChallenge) ...[
             const SizedBox(height: 12),
             Text(
-              'Do you think ${challenge.challengedPlayerName} is bluffing?',
+              S.isBluffing(challenge.challengedPlayerName),
               style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 8),
@@ -2027,7 +2030,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 Expanded(
                   child: _buildResponseOptionButton(
                     icon: Icons.gavel,
-                    label: 'Join Challenge',
+                    label: S.joinChallenge,
                     color: colorScheme.error,
                     onPressed: _isSubmitting ? null : () => _voteOnChallenge('join'),
                   ),
@@ -2036,7 +2039,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 Expanded(
                   child: _buildResponseOptionButton(
                     icon: Icons.remove_circle_outline,
-                    label: 'Pass',
+                    label: S.pass,
                     color: colorScheme.outline,
                     onPressed: _isSubmitting ? null : () => _voteOnChallenge('pass'),
                   ),
@@ -2054,7 +2057,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 Icon(Icons.check_circle, size: 16, color: Colors.green.shade700),
                 const SizedBox(width: 4),
                 Text(
-                  'You voted: ${challenge.otherPlayerVotes[userId]?.type == 'join' ? 'Join Challenge' : 'Pass'}',
+                  S.challengeVote(challenge.otherPlayerVotes[userId]?.type),
                   style: TextStyle(fontSize: 12, color: Colors.green.shade700, fontWeight: FontWeight.bold),
                 ),
               ],
@@ -2146,7 +2149,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
               ),
               const SizedBox(width: 12),
               Text(
-                S.points(calculateWordPoints(wordCall.calledWord)),
+                S.points(calculateWordPoints(
+                    wordCall.calledWord, _dictionary)),
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
@@ -2160,7 +2164,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
             const SizedBox(height: 8),
             if (wordCall.isMultiPlayer) ...[
               Text(
-                'Waiting for responses (${wordCall.votesCollected}/${wordCall.votesNeeded})',
+                S.waitingForResponses(
+                    wordCall.votesCollected, wordCall.votesNeeded),
                 style: const TextStyle(fontSize: 13),
               ),
             ] else ...[
@@ -2200,14 +2205,15 @@ class _GameScreenState extends ConsumerState<GameScreen>
                 Icon(Icons.check_circle, size: 16, color: Colors.green.shade700),
                 const SizedBox(width: 4),
                 Text(
-                  'You voted: ${wordCall.responderVotes[userId]?.type ?? 'unknown'}',
+                  S.wordCallVote(wordCall.responderVotes[userId]?.type),
                   style: TextStyle(fontSize: 12, color: Colors.green.shade700, fontWeight: FontWeight.bold),
                 ),
               ],
             ),
             const SizedBox(height: 4),
             Text(
-              'Waiting for others (${wordCall.votesCollected}/${wordCall.votesNeeded})',
+              S.waitingForOthers(
+                  wordCall.votesCollected, wordCall.votesNeeded),
               style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
             ),
           ],
@@ -2327,7 +2333,8 @@ class _GameScreenState extends ConsumerState<GameScreen>
             }),
           ],
           decoration: InputDecoration(
-            hintText: S.wordHintContinuation(wordCall.wordFragment),
+            hintText: S.wordHintContinuation(
+                wordCall.wordFragment, _dictionary),
             errorText: _wordCallError,
             border: const OutlineInputBorder(),
             contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2413,7 +2420,7 @@ class _GameScreenState extends ConsumerState<GameScreen>
               }),
             ],
             decoration: InputDecoration(
-              hintText: S.wordHintCallWord,
+              hintText: S.wordHintCallWord(_dictionary),
               errorText: _callWordError,
               border: const OutlineInputBorder(),
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

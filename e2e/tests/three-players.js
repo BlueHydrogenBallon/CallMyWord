@@ -62,7 +62,7 @@ const VIEWPORT = { width: 430, height: 720 };
 const WIN_WIDTH = 460;  // viewport + Chrome borders
 const WIN_HEIGHT = 820; // viewport + Chrome tab/address bar
 
-// Labels in English and Greek (Greek builds use --dart-define=DICTIONARY=greek).
+// Labels in English and Greek: the app starts in the browser's language.
 const LABELS = {
   signIn: ['Sign In', 'Σύνδεση'],
   playAsGuest: ['Play as Guest', 'Παίξε ως Επισκέπτης'],

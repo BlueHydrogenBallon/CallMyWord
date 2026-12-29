@@ -12,10 +12,12 @@ import '../providers/auth_provider.dart';
 import '../providers/audio_provider.dart';
 import '../providers/friend_challenge_provider.dart';
 import '../providers/game_state_provider.dart';
+import '../providers/language_provider.dart';
 import '../providers/presence_provider.dart';
 import '../services/game_service.dart';
 import '../services/user_service.dart';
 import '../widgets/incoming_challenge_dialog.dart';
+import '../widgets/language_menu.dart';
 import 'about_screen.dart';
 import 'auth_screen.dart';
 import 'friends_screen.dart';
@@ -113,6 +115,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(languageProvider); // All texts here change with it
     final authState = ref.watch(authStateProvider);
     final incomingChallengesAsync = ref.watch(incomingChallengesProvider);
 
@@ -369,6 +372,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                       Text(
+                        S.gameLanguage(challenge.dictionary),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      Text(
                         S.tapToRespond(challenge.remainingSeconds),
                         style: TextStyle(
                           fontSize: 12,
@@ -397,40 +404,51 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         // Profile (left)
-        authState.when(
-          data: (user) {
-            if (user == null) return const SizedBox(width: 48);
-            final profile = ref.watch(currentUserProfileProvider).valueOrNull;
-            final profileName = profile?.displayName;
-            final displayName = (profileName != null && profileName.isNotEmpty)
-                ? profileName
-                : (user.isAnonymous
-                    ? S.guest
-                    : (user.displayName ?? user.email ?? 'User'));
-            return GestureDetector(
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const ProfileScreen()),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.account_circle, size: 32),
-                  const SizedBox(width: 8),
-                  Text(
-                    displayName,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Colors.grey,
-                        ),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: authState.when(
+              data: (user) {
+                if (user == null) return const SizedBox(width: 48);
+                final profile = ref.watch(currentUserProfileProvider).valueOrNull;
+                final profileName = profile?.displayName;
+                final displayName = (profileName != null && profileName.isNotEmpty)
+                    ? profileName
+                    : (user.isAnonymous
+                        ? S.guest
+                        : (user.displayName ?? user.email ?? 'User'));
+                return GestureDetector(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const ProfileScreen()),
                   ),
-                  const SizedBox(width: 4),
-                  const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
-                ],
-              ),
-            );
-          },
-          loading: () => const SizedBox(width: 48),
-          error: (_, __) => const SizedBox(width: 48),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.account_circle, size: 32),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                color: Colors.grey,
+                                ),
+                      ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.chevron_right, size: 18, color: Colors.grey),
+                    ],
+                  ),
+                );
+              },
+              loading: () => const SizedBox(width: 48),
+              error: (_, __) => const SizedBox(width: 48),
+            ),
+          ),
         ),
+
+        const LanguageMenu(),
 
         // Music toggle (right)
         IconButton(

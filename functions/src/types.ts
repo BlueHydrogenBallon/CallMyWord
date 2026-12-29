@@ -385,6 +385,7 @@ export interface FriendChallenge {
   gameId: string | null;
   lobbyId: string | null;
   isParty?: boolean;
+  dictionary?: string;
   cancelReason?: PartyCancelReason | null;
   createdAt: Timestamp;
   expiresAt: Timestamp;
@@ -420,6 +421,7 @@ export interface GenerateInviteCodeResponse {
 
 export interface ChallengeFriendRequest {
   friendUserId: string;
+  dictionary?: string;
 }
 
 export interface ChallengeFriendResponse {

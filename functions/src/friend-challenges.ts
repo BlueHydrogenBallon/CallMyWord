@@ -12,7 +12,7 @@ import {
   Friend,
   Lobby,
 } from "./types";
-import { createGameFromLobby, getDefaultGameSettings } from "./utils";
+import { createGameFromLobby, getDefaultGameSettings, parseDictionary } from "./utils";
 import { updatePartyGuest } from "./party";
 
 const db = getFirestore();
@@ -32,6 +32,7 @@ export const challengeFriend = onCall<ChallengeFriendRequest>(
 
     const challengerId = request.auth.uid;
     const challengedId = request.data.friendUserId;
+    const dictionary = parseDictionary(request.data.dictionary);
 
     if (!challengedId) {
       throw new HttpsError("invalid-argument", "Missing friendUserId");
@@ -98,6 +99,7 @@ export const challengeFriend = onCall<ChallengeFriendRequest>(
       maxPlayers: 2,
       status: "waiting",
       gameId: null,
+      dictionary,
     };
 
     // Create the challenge
@@ -110,6 +112,7 @@ export const challengeFriend = onCall<ChallengeFriendRequest>(
       status: "pending",
       gameId: null,
       lobbyId: lobbyRef.id,
+      dictionary,
       createdAt: now,
       expiresAt,
     };
@@ -215,7 +218,7 @@ export const acceptFriendChallenge = onCall<AcceptFriendChallengeRequest>(
         lobbyId,
         updatedPlayerIds,
         updatedPlayerNames,
-        getDefaultGameSettings()
+        getDefaultGameSettings(lobby.dictionary || "english")
       );
 
       transaction.set(gameRef, {

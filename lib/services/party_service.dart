@@ -41,7 +41,7 @@ class PartyService {
     final callable = _functions.httpsCallable('createPartyLobby');
     final result = await callable.call<Map<String, dynamic>>({
       'invitedFriendIds': friendIds,
-      'dictionary': kDictionary,
+      'dictionary': appLanguage.dictionary,
     });
 
     final data = result.data;

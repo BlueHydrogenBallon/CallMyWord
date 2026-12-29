@@ -17,7 +17,7 @@ import {
   PartyInvite,
   PartyInviteStatus,
 } from "./types";
-import { createGameFromLobby, getDefaultGameSettings } from "./utils";
+import { createGameFromLobby, getDefaultGameSettings, parseDictionary } from "./utils";
 
 const db = getFirestore();
 
@@ -45,7 +45,7 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
 
     const hostId = request.auth.uid;
     const invitedFriendIds = request.data.invitedFriendIds;
-    const dictionary = request.data.dictionary || "english";
+    const dictionary = parseDictionary(request.data.dictionary);
 
     if (!invitedFriendIds || invitedFriendIds.length < MIN_PARTY_PLAYERS - 1) {
       throw new HttpsError(
@@ -153,6 +153,7 @@ export const createPartyLobby = onCall<CreatePartyLobbyRequest>(
         gameId: null,
         lobbyId: lobbyRef.id,
         isParty: true,
+        dictionary,
         createdAt: now,
         expiresAt,
       };

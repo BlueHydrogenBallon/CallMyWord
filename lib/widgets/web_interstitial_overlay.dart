@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../config/app_strings.dart';
 import 'web_ad_view.dart';
 
 /// Full-screen interstitial overlay for web.
@@ -58,18 +59,18 @@ class _WebInterstitialOverlayState extends State<WebInterstitialOverlay> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Advertisement',
+                    S.advertisement,
                     style: TextStyle(color: Colors.grey[400], fontSize: 12),
                   ),
                   _secondsLeft > 0
                       ? Text(
-                          'Close in $_secondsLeft...',
+                          S.closeIn(_secondsLeft),
                           style: TextStyle(color: Colors.grey[400], fontSize: 12),
                         )
                       : TextButton.icon(
                           onPressed: widget.onClose,
                           icon: const Icon(Icons.close, color: Colors.white, size: 16),
-                          label: const Text('Close', style: TextStyle(color: Colors.white)),
+                          label: Text(S.close, style: const TextStyle(color: Colors.white)),
                         ),
                 ],
               ),

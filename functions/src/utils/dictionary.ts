@@ -3,8 +3,23 @@
  * Supports English and Greek word lists
  */
 
+import { HttpsError } from "firebase-functions/v2/https";
 import { ENGLISH_WORDS } from "./words";
 import { GREEK_WORDS } from "./words_greek";
+
+const DICTIONARIES = ["english", "greek"];
+
+/**
+ * The game language a client asked for. Older app versions don't always send
+ * one: those games are English.
+ */
+export function parseDictionary(value: unknown): string {
+  if (value === undefined || value === null) return "english";
+  if (typeof value !== "string" || !DICTIONARIES.includes(value)) {
+    throw new HttpsError("invalid-argument", "Unknown dictionary");
+  }
+  return value;
+}
 
 /**
  * Check if a word exists in the English dictionary

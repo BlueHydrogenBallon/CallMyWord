@@ -46,7 +46,7 @@ class MatchmakingService {
     final callable = _functions.httpsCallable('joinOrCreateLobby');
     final result = await callable.call<Map<String, dynamic>>({
       'playerName': playerName,
-      'dictionary': kDictionary,
+      'dictionary': appLanguage.dictionary,
     });
 
     final data = result.data;

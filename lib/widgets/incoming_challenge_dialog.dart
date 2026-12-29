@@ -136,6 +136,11 @@ class _IncomingChallengeDialogState
           ),
           const SizedBox(height: 8),
           Text(isParty ? S.invitedToParty : S.wantsToPlay),
+          const SizedBox(height: 4),
+          Text(
+            S.gameLanguage(widget.challenge.dictionary),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
 
           const SizedBox(height: 24),
 
